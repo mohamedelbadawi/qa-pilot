@@ -112,7 +112,7 @@ function casesPrompt({ context, gaps, answers, conventions, integration, story }
   ].join('\n');
 }
 
-function runPrompt({ suite, pluginRoot, mode, target, environment, specs }) {
+function runPrompt({ suite, pluginRoot, mode, target, environment, specs, progressFile }) {
   return [
     `Run the QA Pilot test suite "${suite}" in ${mode} mode, autonomously: nobody is watching this session, so do not stop to ask questions.`,
     `The plugin is installed at ${pluginRoot}. Wherever its files refer to the plugin root variable (CLAUDE_PLUGIN_ROOT), use that path.`,
@@ -120,6 +120,12 @@ function runPrompt({ suite, pluginRoot, mode, target, environment, specs }) {
       (mode === 'sequential' ? ' but WITHOUT stopping at checkpoints: treat every checkpoint as approved and record that in report.md.' : '.'),
     `Suite folder: test/${suite}. ${target ? `Target URL: ${target}.` : 'Use each spec\'s Target: line or the environment portalUrl.'}${environment ? ` Environment: ${environment}.` : ''}`,
     ...(specs && specs.length ? [`Run ONLY these spec files (a re-run of earlier failures): ${specs.join(', ')}.`] : []),
+    ...(progressFile ? [
+      `LIVE PROGRESS (mandatory — the user watches each test case in a dashboard): report every scenario as you go with`,
+      `  node "${pluginRoot}/scripts/hub/progress.js" --file ${progressFile} --spec <the spec path, e.g. test/x/y.md> --scenario <N> --status running`,
+      `before you start scenario N (N is its number in the spec's "## Scenarios" list), and as soon as it finishes the same command with --status passed|failed|blocked|warning|flaky and --note "<one short line: what was observed>". Add --evidence <screenshot path under executions/> for a failure.`,
+      'In parallel mode do this from the orchestrator: mark a spec\'s scenarios running when its executor is dispatched, and record each scenario\'s final status as its executor returns. Notes never contain secrets.',
+    ] : []),
     'Mandatory at the end: report.md, run-summary.json and extent-report.html in the run folder (the extent-report skill).',
     'Never read .env, never print secrets, never create accounts, never complete payments or other irreversible transactions, never write to Jira or any tracker.',
     'Finish with one line: RUN_DIR=<the executions/execu_… folder you wrote>.',

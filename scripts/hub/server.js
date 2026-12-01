@@ -26,6 +26,7 @@ const { createRegistry } = require('./lib/registry.js');
 const setup = require('./lib/setup.js');
 const { createBugs } = require('./lib/bugs.js');
 const { friendly } = require('./lib/friendly.js');
+const liveLib = require('./lib/live.js');
 
 const HOST = '127.0.0.1';
 const UI_FILE = path.join(__dirname, 'ui', 'index.html');
@@ -171,8 +172,20 @@ function createHub({ projectRoot = null, port = 7380, token = crypto.randomBytes
       const g = st.stages[n];
       if (g && g.status === 'failed' && g.error) { const f = friendly(g.error); g.errorPlain = f.message; if (f.fix) g.errorFix = f.fix; }
     }
+    // Live test cases of the (latest) run: every scenario with its status, and its bugs.
+    let liveView = null;
+    const L = art('live');
+    if (L) {
+      const rs = st.stages.run || {};
+      const runDir = rs.runDir || null;
+      let summary = null;
+      try { if (runDir) summary = JSON.parse(fs.readFileSync(path.join(c.root, runDir, 'run-summary.json'), 'utf8')); } catch { /* not written yet */ }
+      const finished = rs.status === 'done' || rs.status === 'failed';
+      liveView = liveLib.buildLive({ L, progress: art('progress'), summary, finished, filed: runDir ? c.bugs.filedByDefect(path.basename(runDir)) : [] });
+      if (liveView) liveView.runId = runDir ? path.basename(runDir) : null;
+    }
     return {
-      ...st, running: c.pipeline.jobs.has(st.key) ? c.pipeline.jobs.get(st.key).stage : null,
+      ...st, live: liveView, running: c.pipeline.jobs.has(st.key) ? c.pipeline.jobs.get(st.key).stage : null,
       context: art('context'), gaps: art('gaps'), answers: art('answers'), cases: art('cases'),
       selection: art('selection'), plan: art('plan'), created: art('created'), logs,
     };
