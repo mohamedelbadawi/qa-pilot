@@ -1,19 +1,20 @@
 #!/usr/bin/env node
-// QA Pilot Hub — a local dashboard that runs the whole story-to-test flow from the
-// browser and tracks every story, stage, test case, run and defect.
+// QA Pilot Hub — one local dashboard for all your QA projects: create and set up a
+// project, take Jira stories from gap review to executed tests, file the defects as
+// Jira bugs, and track every story, run and defect.
 //
 //   node <plugin>/scripts/hub/server.js [--port=7380] [--no-open] [--claude=<path>]
 //
-// Run it from your project folder (where config/ and test/ live). It serves
-// http://127.0.0.1:<port>/ only — never another interface — and every API call must
-// carry this launch's random token, so other sites open in your browser cannot use it.
-// Background stages run Claude Code (`claude -p`) with your own Claude login.
-//
-// Ctrl+C stops it. State is kept in .agentex/hub/ and survives restarts.
+// Start it from anywhere. Started inside a project folder (config/ or test/ present),
+// that project is added to your list and opened. The server listens on 127.0.0.1 only,
+// checks the Host header, and every API/file call must carry this launch's random token,
+// so other sites open in your browser cannot use it. Background stages run Claude Code
+// (`claude -p`) with your own Claude login.
 'use strict';
 
 const http = require('node:http');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { execSync } = require('node:child_process');
@@ -21,6 +22,9 @@ const { execSync } = require('node:child_process');
 const { createStore, normalizeKey, STAGES, STAGE_LABELS } = require('./lib/store.js');
 const { createPipeline, listRuns, listSuites, PLUGIN_ROOT } = require('./lib/stages.js');
 const { runClaude } = require('./lib/claude_runner.js');
+const { createRegistry } = require('./lib/registry.js');
+const setup = require('./lib/setup.js');
+const { createBugs } = require('./lib/bugs.js');
 
 const HOST = '127.0.0.1';
 const UI_FILE = path.join(__dirname, 'ui', 'index.html');
@@ -31,22 +35,46 @@ const MIME = {
   '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.log': 'text/plain; charset=utf-8', '.txt': 'text/plain; charset=utf-8',
 };
 
-function createHub({ projectRoot, port = 7380, token = crypto.randomBytes(24).toString('hex'), claudeBin = 'claude', spawn, env, fetch } = {}) {
-  const store = createStore(projectRoot);
-  store.recoverInterrupted();
+function createHub({ projectRoot = null, port = 7380, token = crypto.randomBytes(24).toString('hex'), claudeBin = 'claude', spawn, env = process.env, fetch, home } = {}) {
+  const registry = createRegistry({ env, pluginRoot: PLUGIN_ROOT });
   const clients = new Set();
   const emit = (ev) => {
     const data = `data: ${JSON.stringify(ev)}\n\n`;
     for (const res of clients) { try { res.write(data); } catch { clients.delete(res); } }
   };
-  const pipeline = createPipeline({ store, emit, claudeBin, spawn, env, fetch });
+  const tasks = setup.createTasks({ emit, spawn, env });
+  const contexts = new Map();
   let claudeCheck = null;
+  let claudeAuth = null;
+  let startProject = null;
+
+  // Start inside a project folder → add it and open it.
+  if (projectRoot && path.resolve(projectRoot) !== PLUGIN_ROOT
+    && (fs.existsSync(path.join(projectRoot, 'config', 'project.json')) || fs.existsSync(path.join(projectRoot, 'test')))) {
+    try { startProject = registry.add(projectRoot).id; } catch { /* not a valid project folder */ }
+  }
+
+  function ctx(pid) {
+    if (contexts.has(pid)) return contexts.get(pid);
+    const p = registry.get(pid);
+    const store = createStore(p.path);
+    store.recoverInterrupted();
+    const pemit = (ev) => emit({ ...ev, pid });
+    const pipeline = createPipeline({ store, emit: pemit, claudeBin, spawn, env, fetch });
+    const findStoryForRun = (runDir) => {
+      const st = store.listStories().find((s) => s.stages.run && s.stages.run.runDir === runDir && !s.suiteOnly);
+      return st ? st.key : null;
+    };
+    const bugs = createBugs({ store, emit: pemit, claudeBin, spawn, env, fetch, findStoryForRun });
+    const c = { pid, root: p.path, store, pipeline, bugs };
+    contexts.set(pid, c);
+    return c;
+  }
 
   const sendJson = (res, status, body) => {
     res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
     res.end(JSON.stringify(body));
   };
-
   function readBody(req) {
     return new Promise((resolve, reject) => {
       let size = 0; const chunks = [];
@@ -64,149 +92,225 @@ function createHub({ projectRoot, port = 7380, token = crypto.randomBytes(24).to
     });
   }
 
-  // Presence checks only — no secret value ever leaves this function.
-  function setupStatus() {
-    let pc;
-    try { pc = require(path.join(PLUGIN_ROOT, 'scripts', 'lib', 'project_config.js')); } catch { pc = null; }
-    const cfg = pc ? pc.loadProjectConfig(projectRoot) : {};
-    const jira = cfg.jira || {};
-    const envHas = (n) => !!(pc && pc.readEnvVar(projectRoot, n));
-    const has = (p) => fs.existsSync(path.join(projectRoot, p));
-    let envs = [];
-    try { envs = fs.readdirSync(path.join(projectRoot, 'environments')).filter((f) => f.endsWith('.json')).map((f) => f.replace(/\.json$/, '')); } catch { /* none */ }
-    return {
-      projectRoot,
-      projectName: cfg.name || path.basename(projectRoot),
-      initialized: has('config/project.json'),
-      jira: { site: jira.site || null, project: jira.project || null, configured: !!(jira.site && jira.project), email: envHas('JIRA_EMAIL'), token: envHas('JIRA_API_TOKEN') },
-      tracker: cfg.jira ? 'jira' : cfg.azure ? 'azure' : null,
-      defaultEnvironment: cfg.defaultEnvironment || null,
-      environments: envs,
-      playwright: has('node_modules/.bin/playwright-cli') || has('node_modules/@playwright/cli'),
-      conventions: has('.agentex/test-template.md'),
-      permissions: has('.claude/settings.json'),
-      claude: claudeCheck,
-    };
+  async function refreshClaudeAuth() {
+    claudeAuth = await setup.claudeStatus({ claudeBin, spawn, env });
+    claudeAuth.checkedAt = new Date().toISOString();
+    return claudeAuth;
+  }
+  function checkClaude() {
+    const started = Date.now();
+    const { done } = runClaude({ prompt: 'Reply with the single word OK.', model: 'haiku', tools: '', maxBudgetUsd: 0.05 }, { cwd: os.tmpdir(), claudeBin, spawn, env });
+    return done.then(async (r) => {
+      claudeCheck = { ok: r.ok, error: r.ok ? null : r.error, checkedAt: new Date().toISOString(), ms: Date.now() - started };
+      await refreshClaudeAuth();
+      emit({ type: 'setup' });
+      return { ...claudeCheck, auth: claudeAuth };
+    });
   }
 
-  async function jiraSearch(q) {
+  async function jiraSearch(c, q) {
     const { resolveTracker } = require(path.join(PLUGIN_ROOT, 'scripts', 'lib', 'tracker', 'index.js'));
-    const adapter = resolveTracker(projectRoot, { fetch });
+    const adapter = resolveTracker(c.root, { fetch });
     if (adapter.name !== 'jira') throw Object.assign(new Error('the configured tracker is not Jira'), { status: 409 });
     const quote = (s) => `"${String(s).replace(/["\\]/g, '\\$&')}"`;
     const parts = [`project = ${quote(adapter.config.project)}`, `issuetype = ${quote(adapter.config.storyType)}`];
     const text = String(q || '').trim().slice(0, 100);
     if (/^[A-Z][A-Z0-9_]*-\d+$/i.test(text)) parts.push(`key = ${quote(text.toUpperCase())}`);
     else if (text) parts.push(`text ~ ${quote(text)}`);
-    const r = await adapter.query(`${parts.join(' AND ')} ORDER BY updated DESC`, { fields: ['summary', 'status', 'parent', 'sprint'], limit: 40 });
+    const r = await adapter.query(`${parts.join(' AND ')} ORDER BY updated DESC`, { fields: ['summary', 'status', 'parent'], limit: 40 });
     return (r.issues || []).map((i) => ({
       key: i.key, title: (i.fields || {}).summary, state: ((i.fields || {}).status || {}).name,
       epic: (i.fields || {}).parent ? { id: i.fields.parent.key, title: ((i.fields.parent.fields || {}).summary) || null } : null,
-      tracked: store.hasStory(i.key),
+      tracked: c.store.hasStory(i.key),
     }));
   }
 
-  function checkClaude() {
-    const started = Date.now();
-    const { done } = runClaude(
-      { prompt: 'Reply with the single word OK.', model: 'haiku', tools: '', maxBudgetUsd: 0.05 },
-      { cwd: projectRoot, claudeBin, spawn, env },
-    );
-    return done.then((r) => {
-      claudeCheck = { ok: r.ok, error: r.ok ? null : r.error, checkedAt: new Date().toISOString(), ms: Date.now() - started };
-      emit({ type: 'setup' });
-      return claudeCheck;
-    });
-  }
-
-  function serveFile(res, rel) {
+  function serveFile(res, root, rel) {
     const clean = path.normalize(String(rel || '')).replace(/^([/\\])+/, '');
-    const abs = path.resolve(projectRoot, clean);
-    const top = path.relative(projectRoot, abs).split(path.sep)[0];
-    if (!FILE_ROOTS.includes(top) || path.relative(projectRoot, abs).startsWith('..')) { sendJson(res, 403, { error: 'only files under executions/ and test/ are served' }); return; }
+    const abs = path.resolve(root, clean);
+    const relOut = path.relative(root, abs);
+    if (relOut.startsWith('..') || !FILE_ROOTS.includes(relOut.split(path.sep)[0])) { sendJson(res, 403, { error: 'only files under executions/ and test/ are served' }); return; }
     if (/(^|[\\/])\.(env|auth)/.test(clean)) { sendJson(res, 403, { error: 'refused' }); return; }
     let stat; try { stat = fs.statSync(abs); } catch { sendJson(res, 404, { error: 'not found' }); return; }
     if (!stat.isFile()) { sendJson(res, 404, { error: 'not a file' }); return; }
-    const type = MIME[path.extname(abs).toLowerCase()] || 'application/octet-stream';
-    res.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
+    res.writeHead(200, { 'Content-Type': MIME[path.extname(abs).toLowerCase()] || 'application/octet-stream', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
     fs.createReadStream(abs).pipe(res);
   }
 
-  function storyView(key) {
-    const st = store.getStory(key);
-    const art = (n) => store.readArtifact(key, n);
-    const logs = {};
-    for (const s of STAGES) logs[s] = store.readLog(key, s).split('\n').filter(Boolean).slice(-300);
+  function projectSummary(p) {
+    const st = setup.setupStatus(p.path);
+    let stories = []; let runs = [];
+    try { const c = ctx(p.id); stories = c.store.listStories(); runs = listRuns(c.root); } catch { /* unreadable */ }
+    const last = runs[0] || null;
     return {
-      ...st, running: pipeline.jobs.has(st.key) ? pipeline.jobs.get(st.key).stage : null,
+      id: p.id, path: p.path, name: st.projectName, initialized: st.initialized, jira: st.jira.project ? `${st.jira.project} · ${st.jira.site}` : null,
+      ready: st.initialized && st.jira.configured && st.jira.token && st.playwright,
+      stories: stories.filter((s) => !s.suiteOnly).length,
+      waiting: stories.filter((s) => STAGES.some((n) => s.stages[n].status === 'waiting')).length,
+      runs: runs.length, lastRun: last ? { id: last.id, startedAt: last.startedAt, summary: last.summary } : null,
+    };
+  }
+
+  function storyView(c, key) {
+    const st = c.store.getStory(key);
+    const art = (n) => c.store.readArtifact(key, n);
+    const logs = {};
+    for (const s of STAGES) logs[s] = c.store.readLog(key, s).split('\n').filter(Boolean).slice(-300);
+    return {
+      ...st, running: c.pipeline.jobs.has(st.key) ? c.pipeline.jobs.get(st.key).stage : null,
       context: art('context'), gaps: art('gaps'), answers: art('answers'), cases: art('cases'),
       selection: art('selection'), plan: art('plan'), created: art('created'), logs,
     };
   }
 
-  function overview() {
-    const stories = store.listStories().map((s) => ({
+  function overview(c) {
+    const stories = c.store.listStories().map((s) => ({
       key: s.key, title: s.title, url: s.url, epic: s.epic, updatedAt: s.updatedAt, suiteOnly: s.suiteOnly || null,
       stages: Object.fromEntries(STAGES.map((n) => [n, s.stages[n].status])),
-      running: pipeline.jobs.has(s.key) ? pipeline.jobs.get(s.key).stage : null,
+      running: c.pipeline.jobs.has(s.key) ? c.pipeline.jobs.get(s.key).stage : null,
       cost: STAGES.reduce((a, n) => a + (Number(s.stages[n].costUsd) || 0), 0),
       gaps: s.stages.gaps.count || 0, cases: s.stages.cases.count || 0, created: s.stages.create.created || 0,
       lastRun: s.stages.run.summary || null, lastRunDir: s.stages.run.runDir || null,
     }));
-    return { stages: STAGES, labels: STAGE_LABELS, stories, runs: listRuns(projectRoot), suites: listSuites(projectRoot), settings: store.settings(), setup: setupStatus() };
+    return {
+      pid: c.pid, stages: STAGES, labels: STAGE_LABELS, stories, runs: listRuns(c.root), suites: listSuites(c.root),
+      settings: c.store.settings(), setup: setup.setupStatus(c.root, { claude: claudeCheck }), tasks: tasks.all(c.pid),
+    };
   }
 
-  // ── routes ─────────────────────────────────────────────────────────────
+  function startWizard(c) {
+    return new Promise((resolve, reject) => {
+      let url = null;
+      const wport = 7373 + Math.floor(Math.random() * 20);
+      const timer = setTimeout(() => { if (!url) reject(Object.assign(new Error('the setup wizard did not start in time'), { status: 504 })); }, 15000);
+      tasks.run(c.pid, 'wizard', [{
+        cmd: process.execPath, args: [path.join(PLUGIN_ROOT, 'scripts', 'wizard', 'server.js'), c.root, '--lang=en', '--no-open', `--port=${wport}`],
+        onLine: (l) => { const m = /(http:\/\/127\.0\.0\.1:\d+\/setup[^\s]*)/.exec(l); if (m && !url) { url = m[1]; clearTimeout(timer); resolve({ url }); } },
+      }], { cwd: c.root, onDone: () => { clearTimeout(timer); emit({ type: 'setup', pid: c.pid }); if (!url) reject(Object.assign(new Error('the setup wizard stopped before it opened'), { status: 500 })); } });
+    });
+  }
+
+  function createLauncher() {
+    const desk = path.join(home || os.homedir(), 'Desktop');
+    const dir = fs.existsSync(desk) ? desk : (home || os.homedir());
+    const cacheParent = path.dirname(PLUGIN_ROOT); // …/cache/<marketplace>/<plugin> when installed
+    const installed = /[\\/]plugins[\\/]cache[\\/]/.test(PLUGIN_ROOT);
+    const pick = installed
+      ? `"${process.execPath}" -e "const fs=require('fs'),p=require('path');const d=process.argv[1];const v=fs.readdirSync(d).filter(x=>/^\\d+\\.\\d+\\.\\d+/.test(x)).sort((a,b)=>a.localeCompare(b,undefined,{numeric:true})).pop();process.stdout.write(p.join(d,v))" "${cacheParent}"`
+      : null;
+    let file; let body;
+    if (process.platform === 'win32') {
+      file = path.join(dir, 'QA Pilot Hub.cmd');
+      body = `@echo off\r\ncd /d "%USERPROFILE%"\r\n"${process.execPath}" "${path.join(PLUGIN_ROOT, 'scripts', 'hub', 'server.js')}"\r\n`;
+    } else {
+      file = path.join(dir, process.platform === 'darwin' ? 'QA Pilot Hub.command' : 'qa-pilot-hub.sh');
+      body = `#!/bin/bash\n# QA Pilot Hub launcher — opens the dashboard in your browser. Close this window to stop it.\ncd "$HOME"\n${pick ? `ROOT=$(${pick})` : `ROOT="${PLUGIN_ROOT}"`}\nexec "${process.execPath}" "$ROOT/scripts/hub/server.js"\n`;
+    }
+    fs.writeFileSync(file, body, { mode: 0o755 });
+    return { file };
+  }
+
+  // ── routes ───────────────────────────────────────────────────────────────
   async function api(req, res, url) {
     const m = req.method;
-    const p = url.pathname;
-    const seg = p.split('/').filter(Boolean); // ['api', …]
+    const seg = url.pathname.split('/').filter(Boolean).map(decodeURIComponent); // ['api', …]
     const body = m === 'POST' || m === 'PUT' ? await readBody(req) : {};
+    const ok = (data, status = 200) => sendJson(res, status, data);
 
-    if (m === 'GET' && p === '/api/overview') return sendJson(res, 200, overview());
-    if (m === 'GET' && p === '/api/setup') return sendJson(res, 200, setupStatus());
-    if (m === 'POST' && p === '/api/setup/check-claude') return sendJson(res, 200, await checkClaude());
-    if (m === 'GET' && p === '/api/jira/search') return sendJson(res, 200, { issues: await jiraSearch(url.searchParams.get('q')) });
-    if (m === 'PUT' && p === '/api/settings') { const s = store.saveSettings(body); emit({ type: 'settings' }); return sendJson(res, 200, s); }
-    if (m === 'POST' && p === '/api/suites/run') return sendJson(res, 202, pipeline.runSuite(String(body.suite || ''), { mode: body.mode }));
-    if (m === 'POST' && p === '/api/stories') {
-      const st = pipeline.addStory(normalizeKey(body.key));
-      if (body.start !== false && st.stages.context.status === 'pending') pipeline.context(st.key).catch(() => {});
-      return sendJson(res, 201, st);
+    // global
+    if (seg[1] === 'projects' && !seg[2]) {
+      if (m === 'GET') return ok({ projects: registry.list().map(projectSummary), startProject, home: home || os.homedir(), platform: process.platform, globalTasks: tasks.all('global') });
+      if (m === 'POST') { const p = registry.add(body.path, { create: body.create === true }); contexts.delete(p.id); return ok({ ...p, summary: projectSummary(p) }, 201); }
     }
-
-    if (seg[1] === 'stories' && seg[2]) {
-      const key = normalizeKey(decodeURIComponent(seg[2]));
-      const action = seg[3];
-      if (m === 'GET' && !action) return sendJson(res, 200, storyView(key));
-      store.getStory(key); // 404 for an untracked key
-      if (m !== 'POST' && !(m === 'PUT' && action === 'cases')) return sendJson(res, 405, { error: 'method not allowed' });
-      switch (action) {
-        case 'context': pipeline.context(key).catch(() => {}); return sendJson(res, 202, { started: 'context' });
-        case 'gaps': return sendJson(res, 202, pipeline.gaps(key));
-        case 'answers': return sendJson(res, 200, pipeline.saveAnswers(key, body.answers));
-        case 'cases':
-          if (m === 'PUT') return sendJson(res, 200, pipeline.updateCase(key, seg[4], body));
-          return sendJson(res, 202, pipeline.cases(key));
-        case 'validate': return sendJson(res, 200, await pipeline.validate(key, body));
-        case 'create': return sendJson(res, 200, await pipeline.create(key, body));
-        case 'spec': return sendJson(res, 200, pipeline.spec(key, body));
-        case 'run': return sendJson(res, 202, pipeline.run(key, body));
-        case 'cancel': return sendJson(res, 200, pipeline.cancel(key));
-        default: return sendJson(res, 404, { error: `unknown action ${action}` });
+    if (seg[1] === 'projects' && seg[2] && seg[3] === 'remove' && m === 'POST') { contexts.delete(seg[2]); return ok(registry.remove(seg[2])); }
+    if (seg[1] === 'claude') {
+      if (m === 'GET' && !seg[2]) return ok({ auth: claudeAuth || await refreshClaudeAuth(), check: claudeCheck });
+      if (m === 'POST' && seg[2] === 'check') return ok(await checkClaude());
+      if (m === 'POST' && seg[2] === 'login') {
+        tasks.run('global', 'claude-login', [{ cmd: claudeBin, args: ['auth', 'login'] }], { onDone: () => refreshClaudeAuth().then(() => emit({ type: 'setup' })) });
+        return ok({ started: 'claude-login' }, 202);
       }
     }
-    return sendJson(res, 404, { error: 'not found' });
+    if (seg[1] === 'update' && m === 'POST' && (seg[2] === 'check' || seg[2] === 'pull')) {
+      tasks.run('global', `update-${seg[2]}`, setup.setupTaskSteps(`update-${seg[2]}`, os.tmpdir()), {});
+      return ok({ started: `update-${seg[2]}` }, 202);
+    }
+    if (seg[1] === 'global-tasks' && m === 'GET') return ok(tasks.all('global'));
+    if (seg[1] === 'launcher' && m === 'POST') return ok(createLauncher(), 201);
+
+    // project-scoped: /api/p/<pid>/…
+    if (seg[1] !== 'p' || !seg[2]) return ok({ error: 'not found' }, 404);
+    const c = ctx(seg[2]);
+    const r = seg.slice(3); // route inside the project
+    const R = (path0, method) => r[0] === path0 && m === method;
+
+    if (R('overview', 'GET')) return ok(overview(c));
+    if (R('setup', 'GET')) return ok({ status: setup.setupStatus(c.root, { claude: claudeCheck }), quick: setup.readQuickSettings(c.root), secrets: setup.listSecrets(c.root), tasks: tasks.all(c.pid) });
+    if (R('quick-settings', 'PUT')) { const q = setup.saveQuickSettings(c.root, body); emit({ type: 'setup', pid: c.pid }); return ok(q); }
+    if (R('secrets', 'PUT')) { const s = setup.setSecret(c.root, body.name, body.value); emit({ type: 'setup', pid: c.pid }); return ok(s); }
+    if (R('permissions', 'POST')) { const s = setup.applyPermissions(c.root); emit({ type: 'setup', pid: c.pid }); return ok(s); }
+    if (R('jira-test', 'POST')) return ok(await setup.testJira(c.root, { fetch }));
+    if (R('wizard', 'POST')) return ok(await startWizard(c));
+    if (r[0] === 'tasks' && r[1] && m === 'POST') {
+      return ok(tasks.run(c.pid, r[1], setup.setupTaskSteps(r[1], c.root), { cwd: c.root, onDone: () => emit({ type: 'setup', pid: c.pid }) }), 202);
+    }
+    if (R('settings', 'PUT')) { const s = c.store.saveSettings(body); emit({ type: 'settings', pid: c.pid }); return ok(s); }
+    if (R('jira', 'GET') && r[1] === 'search') return ok({ issues: await jiraSearch(c, url.searchParams.get('q')) });
+    if (R('suites', 'POST') && r[1] === 'run') return ok(c.pipeline.runSuite(String(body.suite || ''), { mode: body.mode }), 202);
+
+    if (r[0] === 'runs' && r[1]) {
+      const runId = r[1];
+      if (m === 'GET' && !r[2]) return ok(c.bugs.view(runId));
+      if (m === 'POST' && r[2] === 'rerun-failed') {
+        const v = c.bugs.view(runId);
+        const failed = [...new Set((v.summary.testCases || []).filter((t) => ['failed', 'blocked', 'flaky'].includes(t.status) && t.spec).map((t) => t.spec))];
+        if (!failed.length) return ok({ error: 'this run has no failed specs to re-run' }, 409);
+        const suite = failed[0].split('/').slice(1, -1).join('/') || failed[0].split('/')[1];
+        return ok(c.pipeline.runSuite(suite, { mode: body.mode, specs: failed }), 202);
+      }
+      if (r[2] === 'bugs') {
+        if (m === 'POST' && r[3] === 'draft') return ok(c.bugs.draft(runId, body), 202);
+        if (m === 'PUT' && r[3]) return ok(c.bugs.updateDraft(runId, r[3], body));
+        if (m === 'POST' && r[3] === 'validate') return ok(await c.bugs.validate(runId));
+        if (m === 'POST' && r[3] === 'file') return ok(await c.bugs.file(runId, body));
+      }
+    }
+
+    if (r[0] === 'stories' && !r[1] && m === 'POST') {
+      const st = c.pipeline.addStory(normalizeKey(body.key));
+      if (body.start !== false && st.stages.context.status === 'pending') c.pipeline.context(st.key).catch(() => {});
+      return ok(st, 201);
+    }
+    if (r[0] === 'stories' && r[1]) {
+      const key = normalizeKey(r[1]);
+      const action = r[2];
+      if (m === 'GET' && !action) return ok(storyView(c, key));
+      c.store.getStory(key);
+      if (m !== 'POST' && !(m === 'PUT' && action === 'cases')) return ok({ error: 'method not allowed' }, 405);
+      switch (action) {
+        case 'context':
+          if (c.pipeline.jobs.has(key)) return ok({ error: `${key} already has a stage running` }, 409);
+          c.pipeline.context(key).catch(() => {});
+          return ok({ started: 'context' }, 202);
+        case 'gaps': return ok(c.pipeline.gaps(key), 202);
+        case 'answers': return ok(c.pipeline.saveAnswers(key, body.answers));
+        case 'cases': return m === 'PUT' ? ok(c.pipeline.updateCase(key, r[3], body)) : ok(c.pipeline.cases(key), 202);
+        case 'validate': return ok(await c.pipeline.validate(key, body));
+        case 'create': return ok(await c.pipeline.create(key, body));
+        case 'spec': return ok(c.pipeline.spec(key, body));
+        case 'run': return ok(c.pipeline.run(key, body), 202);
+        case 'cancel': return ok(c.pipeline.cancel(key));
+        default: return ok({ error: `unknown action ${action}` }, 404);
+      }
+    }
+    return ok({ error: 'not found' }, 404);
   }
 
   const allowedHosts = () => new Set([`127.0.0.1:${server.address().port}`, `localhost:${server.address().port}`]);
-
   const server = http.createServer(async (req, res) => {
     let url;
     try { url = new URL(req.url, `http://${HOST}`); } catch { res.writeHead(400); res.end(); return; }
-    // DNS-rebinding guard: only our own host names.
     if (!allowedHosts().has(String(req.headers.host || ''))) { res.writeHead(403); res.end('forbidden host'); return; }
-
     if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) {
       const html = fs.readFileSync(UI_FILE, 'utf8').replace('__HUB_TOKEN__', token);
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'no-referrer' });
@@ -214,11 +318,13 @@ function createHub({ projectRoot, port = 7380, token = crypto.randomBytes(24).to
       return;
     }
     if (url.pathname === '/favicon.ico') { res.writeHead(204); res.end(); return; }
-
     const tokenOk = req.headers['x-hub-token'] === token || url.searchParams.get('t') === token;
     if (!tokenOk) { sendJson(res, 403, { error: 'forbidden — open the hub from the link it printed' }); return; }
-
-    if (req.method === 'GET' && url.pathname === '/files') { serveFile(res, url.searchParams.get('p')); return; }
+    if (req.method === 'GET' && url.pathname === '/files') {
+      try { serveFile(res, ctx(String(url.searchParams.get('pid'))).root, url.searchParams.get('p')); }
+      catch (e) { sendJson(res, e.status || 500, { error: e.message }); }
+      return;
+    }
     if (req.method === 'GET' && url.pathname === '/api/events') {
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive' });
       res.write('data: {"type":"hello"}\n\n');
@@ -236,11 +342,11 @@ function createHub({ projectRoot, port = 7380, token = crypto.randomBytes(24).to
   });
 
   return {
-    server, store, pipeline, token,
+    server, token, registry, tasks, ctx, get startProject() { return startProject; },
     listen() {
       return new Promise((resolve, reject) => {
         server.once('error', reject);
-        server.listen(port, HOST, () => resolve(`http://${HOST}:${server.address().port}/?t=${token}`));
+        server.listen(port, HOST, () => resolve(`http://${HOST}:${server.address().port}/?t=${token}${startProject ? `#/p/${startProject}/` : ''}`));
       });
     },
     close() { for (const c of clients) { try { c.end(); } catch { /* */ } } return new Promise((r) => server.close(() => r())); },
@@ -260,19 +366,14 @@ module.exports = { createHub };
 if (require.main === module) {
   const args = process.argv.slice(2);
   const opt = (n, d) => { const a = args.find((x) => x.startsWith(`--${n}=`)); return a ? a.slice(n.length + 3) : d; };
-  const projectRoot = process.cwd();
-  if (path.resolve(projectRoot) === PLUGIN_ROOT) {
-    console.error('[qa-pilot-hub] run this from your project folder, not from the plugin itself');
-    process.exit(1);
-  }
-  const hub = createHub({ projectRoot, port: Number(opt('port', 7380)), claudeBin: opt('claude', 'claude') });
+  const hub = createHub({ projectRoot: process.cwd(), port: Number(opt('port', 7380)), claudeBin: opt('claude', 'claude') });
   hub.listen().then((link) => {
-    console.log(`\n[qa-pilot-hub] QA Pilot Hub for ${projectRoot}`);
+    console.log('\n[qa-pilot-hub] QA Pilot Hub is running');
     console.log(`[qa-pilot-hub] open: ${link}`);
-    console.log('[qa-pilot-hub] Ctrl+C to stop.\n');
+    console.log('[qa-pilot-hub] Ctrl+C (or closing this window) stops it.\n');
     if (!args.includes('--no-open')) openBrowser(link);
   }).catch((e) => {
-    console.error(e.code === 'EADDRINUSE' ? `[qa-pilot-hub] port ${opt('port', 7380)} is in use — try --port=7381` : `[qa-pilot-hub] ${e.message}`);
+    console.error(e.code === 'EADDRINUSE' ? `[qa-pilot-hub] port ${opt('port', 7380)} is in use — the hub may already be running; try --port=7381` : `[qa-pilot-hub] ${e.message}`);
     process.exit(1);
   });
   process.on('SIGINT', () => { hub.close().then(() => process.exit(0)); });
