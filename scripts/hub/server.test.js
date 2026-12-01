@@ -104,7 +104,16 @@ function fakeSpawn(projectDir, seen) {
       else if (/Run the QA Pilot test suite/.test(prompt)) {
         const runDir = path.join(projectDir, 'executions', 'execu_2026-12-01_10-00-00');
         fs.mkdirSync(runDir, { recursive: true });
-        fs.writeFileSync(path.join(runDir, 'run-summary.json'), JSON.stringify({ schemaVersion: 2, title: 'PROJ-9 run', run: { startedAt: '2026-12-01T10:00:00Z', durationMs: 60000 }, summary: { total: 2, passed: 1, failed: 1, blocked: 0 }, defects: [{ id: 1, title: 'Length not enforced', severity: 'Medium' }] }));
+        // Report scenario 1 the way the prompt asks (a real run calls progress.js).
+        const pf = /--file (\S+)/.exec(prompt);
+        if (pf) {
+          const prog = require('./progress.js');
+          prog.run(['--file', pf[1], '--spec', 'test/PROJ-9/PROJ-9.md', '--scenario', '1', '--status', 'running'], { cwd: projectDir });
+          prog.run(['--file', pf[1], '--spec', 'test/PROJ-9/PROJ-9.md', '--scenario', '1', '--status', 'passed', '--note', 'thank-you shown'], { cwd: projectDir });
+        }
+        fs.writeFileSync(path.join(runDir, 'run-summary.json'), JSON.stringify({ schemaVersion: 2, title: 'PROJ-9 run', run: { startedAt: '2026-12-01T10:00:00Z', durationMs: 60000 }, summary: { total: 2, passed: 1, failed: 1, blocked: 0 },
+          testCases: [{ name: '1. user submits a valid review', spec: 'test/PROJ-9/PROJ-9.md', status: 'passed' }, { name: '2. user exceeds the max length', spec: 'test/PROJ-9/PROJ-9.md', status: 'failed' }],
+          defects: [{ id: 1, title: 'Length not enforced', severity: 'Medium', scenario: '2. user exceeds the max length' }] }));
         fs.writeFileSync(path.join(runDir, 'extent-report.html'), '<html>report</html>');
         out({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Bash', input: { command: 'npx playwright-cli -s=x open' } }] } });
         result.result = 'All done.\nRUN_DIR=executions/execu_2026-12-01_10-00-00';
@@ -266,6 +275,13 @@ function req(base, method, p, { body, token, host } = {}) {
     assert.strictEqual(s.stages.run.summary.failed, 1);
     const call = seen.find((x) => /Run the QA Pilot test suite/.test(x.args[1]));
     assert.match(call.args[1], /test\/PROJ-9/);
+    assert.match(call.args[1], /LIVE PROGRESS/);
+    assert.match(call.args[1], /progress\.js" --file \.agentex\/hub\/stories\/PROJ-9\/progress\.json/);
+    const lv = s.live;
+    assert.deepStrictEqual(lv.rows.map((r) => [r.name, r.status, r.jira]), [['user submits a valid review', 'passed', 'PROJ-71'], ['user exceeds the max length', 'failed', 'PROJ-72']]);
+    assert.strictEqual(lv.rows[0].note, 'thank-you shown', 'the note the run reported is shown');
+    assert.deepStrictEqual(lv.rows[1].bugs.map((b) => b.title), ['Length not enforced'], 'the bug is under the scenario that found it');
+    assert.strictEqual(lv.counts.done, 2);
     assert.ok(call.args.includes('--allowedTools') && call.args.includes('--disallowedTools'));
     assert.ok(call.args.includes('Read(./.env)'), '.env reads are denied');
     const ov = (await req(base, 'GET', P('/overview'), { token: T })).json;

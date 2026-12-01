@@ -15,6 +15,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { runClaude } = require('./claude_runner.js');
+const live = require('./live.js');
 
 const PLUGIN_ROOT = path.resolve(__dirname, '..', '..', '..');
 const CREATE_BUG = path.join(PLUGIN_ROOT, 'skills', 'bug-report-azure', 'scripts', 'create-bug.js');
@@ -98,7 +99,25 @@ function createBugs({ store, emit = () => {}, claudeBin, spawn, env, fetch, find
       .filter((rel) => !rel.startsWith('..') && fs.existsSync(path.join(root, rel)));
   }
 
+  // Rows for a finished run, straight from its summary, with each scenario's Jira test-case key.
+  function runRows(summary) {
+    const tcs = (summary && summary.testCases) || [];
+    const specRows = live.scenariosFor(root, [...new Set(tcs.map((t) => t.spec).filter(Boolean))]);
+    return tcs.map((t, i) => {
+      const lead = /^\s*(\d+)[.)]/.exec(t.name || '');
+      const m = live.matchScenario(specRows, t.name, t.spec || undefined);
+      return { id: `${t.spec || 'run'}#${i + 1}`, spec: t.spec || '', n: lead ? Number(lead[1]) : i + 1, name: t.name, jira: m ? m.jira : null };
+    });
+  }
+  // [{defectKey, key, url}] for bugs already filed from this run's drafts.
+  function filedByDefect(runId) {
+    const st = readJson(stateFile(runId), {});
+    const byN = new Map((st.drafts || []).map((d) => [d.n, d]));
+    return (st.filed || []).filter((f) => f.ok && f.key).map((f) => ({ defectKey: String((byN.get(f.n) || {}).defectId || ''), key: f.key, url: f.url }));
+  }
+
   const api = {
+    filedByDefect,
     view(runId) {
       const runDir = dirFor(runId);
       const summary = readJson(path.join(runDir, 'run-summary.json'), {});
@@ -106,7 +125,8 @@ function createBugs({ store, emit = () => {}, claudeBin, spawn, env, fetch, find
       const cfg = readJson(path.join(root, 'config', 'project.json'), {}) || {};
       return {
         runId, summary,
-        defects: (summary.defects || []).map((d, i) => ({ ...d, key: String(d.id != null ? d.id : i + 1), evidence: evidenceFor(runDir, d) })),
+        defects: (summary.defects || []).map((d, i) => ({ ...d, key: String(d.id != null ? d.id : i + 1), evidence: evidenceFor(runDir, d), testCaseKey: live.testCaseKeyFor(root, summary, d) })),
+        scenarios: live.buildLive({ L: { rows: runRows(summary) }, summary, filed: filedByDefect(runId), finished: true }),
         parentGuess: guessParent(runId, summary),
         defaults: { assignedTo: (cfg.jira && cfg.jira.assignee) || '', linkType: (cfg.jira && cfg.jira.bugLinkType) || '' },
         running: running.has(runId),
@@ -146,6 +166,8 @@ function createBugs({ store, emit = () => {}, claudeBin, spawn, env, fetch, find
           n: i + 1, include: true, ...b,
           attachments: (b.attachments || []).filter((a) => allowed.get(String(b.defectId)).has(a)),
           parentStoryId: v.parentGuess || '', assignedTo: v.defaults.assignedTo, linkType: v.defaults.linkType,
+          scenario: (picked.find((p) => p.key === String(b.defectId)) || {}).scenario || null,
+          testCaseId: (picked.find((p) => p.key === String(b.defectId)) || {}).testCaseKey || '',
         }));
         log(runId, `✔ ${plural(drafts.length, 'bug draft')} ready — review them`);
         save(runId, { status: 'drafted', drafts, costUsd: r.costUsd || 0 });
@@ -159,10 +181,11 @@ function createBugs({ store, emit = () => {}, claudeBin, spawn, env, fetch, find
       const d = (st.drafts || []).find((x) => x.n === Number(n));
       if (!d) throw err(404, `no draft ${n}`);
       const s = (x, max = 2000) => String(x == null ? '' : x).trim().slice(0, max);
-      for (const k of ['title', 'summary', 'expected', 'actual', 'severity', 'priority', 'parentStoryId', 'assignedTo', 'linkType', 'testConfig']) {
+      for (const k of ['title', 'summary', 'expected', 'actual', 'severity', 'priority', 'parentStoryId', 'assignedTo', 'linkType', 'testConfig', 'testCaseId']) {
         if (patch[k] !== undefined) d[k] = s(patch[k], k === 'title' ? 250 : 2000);
       }
       if (patch.parentStoryId !== undefined) d.parentStoryId = d.parentStoryId.toUpperCase();
+      if (patch.testCaseId !== undefined) d.testCaseId = d.testCaseId.toUpperCase();
       if (Array.isArray(patch.steps)) d.steps = patch.steps.map((x) => s(x, 500)).filter(Boolean);
       if (patch.include !== undefined) d.include = !!patch.include;
       if (Array.isArray(patch.attachments)) d.attachments = d.attachments.filter((a) => patch.attachments.includes(a));
@@ -185,6 +208,7 @@ function createBugs({ store, emit = () => {}, claudeBin, spawn, env, fetch, find
           // and the hub's process does not run inside the project.
           testConfig: d.testConfig, timestamp: new Date().toLocaleString(), attachments: d.attachments.map((a) => path.join(root, a)),
           ...(d.linkType ? { linkType: d.linkType } : {}),
+          ...(d.testCaseId ? { testCaseId: d.testCaseId } : {}),
         };
         const file = path.join(store.hubDir, 'runs', runId, `bug-${d.n}.json`);
         writeJson(file, spec);

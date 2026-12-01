@@ -65,6 +65,7 @@ function fakeJira() {
   const calls = [];
   const routes = [
     { match: '/rest/api/3/issue/PROJ-9?', json: { key: 'PROJ-9', fields: { issuetype: { name: 'Story' }, summary: 'Reviews', status: { name: 'Ready' } } } },
+    { match: '/rest/api/3/issue/PROJ-71?', json: { key: 'PROJ-71', fields: { issuetype: { name: 'Task' }, summary: 'length', status: { name: 'To Do' } } } },
     { method: 'POST', match: '/search/jql', json: { issues: [] } },
     { match: '/issue/createmeta/PROJ/issuetypes/10003', json: BUG_META },
     { match: '/issue/createmeta/PROJ/issuetypes', json: { issueTypes: [{ id: '10001', name: 'Story' }, { id: '10003', name: 'Bug' }] } },
@@ -217,23 +218,27 @@ function req(base, method, p, { body, token } = {}) {
     fs.mkdirSync(path.join(rd, 'browser-sessions', 's', 'screenshots'), { recursive: true });
     fs.writeFileSync(path.join(rd, 'browser-sessions', 's', 'screenshots', 's5.png'), png());
     fs.mkdirSync(path.join(root(), 'test', 'PROJ-9'), { recursive: true });
-    fs.writeFileSync(path.join(root(), 'test', 'PROJ-9', 'PROJ-9.md'), '# Spec\nJira: PROJ-9\n1. x');
+    fs.writeFileSync(path.join(root(), 'test', 'PROJ-9', 'PROJ-9.md'), '# Spec\nJira: PROJ-9\n\n## Scenarios\n1. **user submits a valid review** [PROJ-70]\n2. **user exceeds the max length** [PROJ-71]\n');
     fs.writeFileSync(path.join(rd, 'run-summary.json'), JSON.stringify({ schemaVersion: 2, title: 'PROJ-9 run', summary: { passed: 1, failed: 1 },
-      testCases: [{ name: 'length', status: 'failed', spec: 'test/PROJ-9/PROJ-9.md' }, { name: 'ok', status: 'passed', spec: 'test/PROJ-9/PROJ-9.md' }],
-      defects: [{ id: 1, title: 'Length not enforced', severity: 'Medium', evidence: ['browser-sessions/s/screenshots/s5.png', '../../.env'] }] }));
+      testCases: [{ name: '2. user exceeds the max length', status: 'failed', spec: 'test/PROJ-9/PROJ-9.md' }, { name: '1. user submits a valid review', status: 'passed', spec: 'test/PROJ-9/PROJ-9.md' }],
+      defects: [{ id: 1, title: 'Length not enforced', severity: 'Medium', scenario: '2. user exceeds the max length', evidence: ['browser-sessions/s/screenshots/s5.png', '../../.env'] }] }));
     const v = await req(base, 'GET', P(`/runs/${RUN}`), { token: T });
     assert.strictEqual(v.json.parentGuess, 'PROJ-9', 'parent read from the spec\'s Jira: line');
+    assert.strictEqual(v.json.defects[0].testCaseKey, 'PROJ-71', 'the defect knows its scenario\'s Jira test case');
+    assert.deepStrictEqual(v.json.scenarios.rows.map((r) => [r.status, r.bugs.length]), [['failed', 1], ['passed', 0]], 'the bug sits under its scenario on the run page');
     assert.deepStrictEqual(v.json.defects[0].evidence, [`executions/${RUN}/browser-sessions/s/screenshots/s5.png`], 'evidence outside the run is dropped');
     assert.strictEqual((await req(base, 'POST', P(`/runs/${RUN}/bugs/draft`), { token: T })).status, 202);
     await until(async () => (await req(base, 'GET', P(`/runs/${RUN}`), { token: T })).json.status === 'drafted');
     const d = (await req(base, 'GET', P(`/runs/${RUN}`), { token: T })).json.drafts[0];
     assert.deepStrictEqual(d.attachments, [`executions/${RUN}/browser-sessions/s/screenshots/s5.png`], 'an attachment Claude invented is removed');
     assert.strictEqual(d.parentStoryId, 'PROJ-9');
+    assert.strictEqual(d.testCaseId, 'PROJ-71', 'the draft is linked to its test case by default');
     const draftCall = calls.find((c) => c.args[0] === '-p');
     assert.strictEqual(draftCall.args[draftCall.args.indexOf('--tools') + 1], '', 'drafting has no tools');
     assert.strictEqual((await req(base, 'POST', P(`/runs/${RUN}/bugs/file`), { token: T, body: { approve: true } })).status, 409, 'no plan yet');
     const plan = await req(base, 'POST', P(`/runs/${RUN}/bugs/validate`), { token: T });
     assert.strictEqual(plan.json.ok, true, JSON.stringify(plan.json.bugs));
+    assert.deepStrictEqual(plan.json.bugs[0].out.plan.map((x) => x.step), ['create-bug', 'upload-attachment', 'link-story', 'link-test-case']);
     const writes = jira.calls.filter((c) => c.method === 'POST' && !c.url.includes('/search/jql'));
     assert.strictEqual(writes.length, 0, 'the dry run wrote nothing');
     assert.strictEqual((await req(base, 'POST', P(`/runs/${RUN}/bugs/file`), { token: T, body: { planHash: plan.json.hash } })).status, 400, 'no approval');
@@ -242,6 +247,8 @@ function req(base, method, p, { body, token } = {}) {
     assert.strictEqual(f.status, 200, f.text);
     assert.strictEqual(f.json[0].ok, true, JSON.stringify(f.json));
     assert.strictEqual(f.json[0].key, 'PROJ-88');
+    const after = (await req(base, 'GET', P(`/runs/${RUN}`), { token: T })).json;
+    assert.deepStrictEqual(after.scenarios.rows[0].bugs[0].filed, { key: 'PROJ-88', url: after.scenarios.rows[0].bugs[0].filed.url }, 'the filed bug key shows under its test case');
   });
 
   await test('editing a draft invalidates the approved plan', async () => {

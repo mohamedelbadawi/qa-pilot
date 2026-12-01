@@ -478,6 +478,25 @@ const isWrite = (c) =>
   }
   const isJiraWrite = (c) => c.method !== 'GET' && !(c.method === 'POST' && c.url.includes('/search/jql'));
 
+  await test('jira: an optional testCaseId is read, shown in the plan and linked as a second issue link', async () => {
+    const dir = jproj();
+    const TC = { key: 'PROJ-71', fields: { issuetype: { name: 'Task' }, summary: 'user submits a valid review', status: { name: 'To Do' } } };
+    const extra = [{ match: '/rest/api/3/issue/PROJ-71?', json: TC }];
+    const plan = await run(['--spec', jSpecFile(dir, { testCaseId: 'proj-71' })], { cwd: dir, fetch: fakeFetch(jRoutes(extra)) });
+    assert.strictEqual(plan.code, 0, JSON.stringify(plan.out));
+    assert.deepStrictEqual(plan.out.plan.map((p) => p.step), ['create-bug', 'upload-attachment', 'link-story', 'link-test-case']);
+    assert.deepStrictEqual(plan.out.validation.testCase, { id: 'PROJ-71', title: 'user submits a valid review' });
+    const f = fakeFetch(jRoutes(extra));
+    const done = await run(['--spec', jSpecFile(dir, { testCaseId: 'PROJ-71' }), '--execute'], { cwd: dir, fetch: f });
+    assert.strictEqual(done.code, 0, JSON.stringify(done.out));
+    const links = f.calls.filter((c) => c.method === 'POST' && c.url.endsWith('/rest/api/3/issueLink'));
+    assert.strictEqual(links.length, 2, 'story link + test case link');
+    assert.ok(links.some((c) => String(c.body).includes('PROJ-71')) && links.some((c) => String(c.body).includes('PROJ-9')));
+    const bad = await run(['--spec', jSpecFile(dir, { testCaseId: 'PROJ-999' })], { cwd: dir, fetch: fakeFetch(jRoutes([{ match: '/rest/api/3/issue/PROJ-999?', status: 404, text: '{"errorMessages":["Issue does not exist"]}' }])) });
+    assert.strictEqual(bad.code, 2);
+    assert.ok(bad.out.blocked.some((b) => b.reason === 'test-case-not-found'), 'an unreadable test case blocks, never links blind');
+  });
+
   await test('jira dry run: the plan order INVERTS around the attachment — create → attach ×N → link (visible to the user)', async () => {
     const dir = jproj();
     const f = fakeFetch(jRoutes());
