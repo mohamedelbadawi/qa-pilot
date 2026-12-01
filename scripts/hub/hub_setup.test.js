@@ -267,10 +267,24 @@ function req(base, method, p, { body, token } = {}) {
     if (process.platform !== 'win32') assert.ok(fs.statSync(r.json.file).mode & 0o100);
   });
 
+  await test('Playwright: the project gets a .playwright marker before a dashboard or run, so sessions are listed', async () => {
+    setup.ensurePlaywrightWorkspace(root());
+    assert.ok(fs.statSync(path.join(root(), '.playwright')).isDirectory());
+    const { ensurePlaywrightWorkspace } = setup;
+    assert.strictEqual(ensurePlaywrightWorkspace(path.join(os.tmpdir(), 'definitely-not-here-' + Date.now(), 'x')), true, 'creates the folder tree');
+  });
+
+  await test('version info: reports running and newest installed versions', async () => {
+    const v = (await req(base, 'GET', '/api/version', { token: T })).json;
+    const own = JSON.parse(fs.readFileSync(path.join(setup.PLUGIN_ROOT, '.claude-plugin', 'plugin.json'), 'utf8')).version;
+    assert.deepStrictEqual([v.running, v.outdated], [own, false], 'a dev checkout is never "outdated"');
+  });
+
   await test('Playwright dashboard: refused without the driver, then started once and reused, then stopped', async () => {
     const no = await req(base, 'POST', P('/pw-dashboard'), { token: T });
     assert.strictEqual(no.status, 409);
-    assert.match(no.json.error, /Install browser/);
+    assert.match(no.json.error, /test browser is not installed/);
+    assert.strictEqual(no.json.fix.href, '#/setup');
     fs.mkdirSync(path.join(root(), 'node_modules', '.bin'), { recursive: true });
     fs.writeFileSync(path.join(root(), 'node_modules', '.bin', 'playwright-cli'), '#!/bin/sh\n', { mode: 0o755 });
     const a = await req(base, 'POST', P('/pw-dashboard'), { token: T });

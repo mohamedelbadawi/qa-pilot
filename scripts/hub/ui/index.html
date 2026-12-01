@@ -120,7 +120,7 @@ label.f > span { order: 3; color: var(--muted); font-weight: 500; font-size: 12p
   <a href="#/suites" data-nav="suites" class="pnav">Suites</a>
   <a href="#/setup" data-nav="setup" class="pnav">Setup</a>
   <a href="#" data-pw class="pnav" title="Playwright's dashboard: watch the live test browsers">Playwright dashboard ↗</a>
-  <div class="foot"><span class="dot" id="liveDot"></span><span id="liveTxt">connecting…</span><div id="claudeLine" style="margin-top:6px"></div></div>
+  <div class="foot"><span class="dot" id="liveDot"></span><span id="liveTxt">connecting…</span><div id="claudeLine" style="margin-top:6px"></div><div id="verLine" style="margin-top:4px"></div></div>
 </nav>
 <main id="app"><div class="empty">Loading…</div></main>
 <script>
@@ -142,7 +142,7 @@ const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 const money = (n) => `$${(Number(n) || 0).toFixed(2)}`;
 const STATUS_TXT = { pending: 'Not started', running: 'Running', waiting: 'Needs you', done: 'Done', failed: 'Failed', skipped: 'Skipped' };
 
-const GLOBAL_API = /^\/api\/(projects|claude|update|launcher|global-tasks)(\/|$|\?)/;
+const GLOBAL_API = /^\/api\/(projects|claude|update|launcher|global-tasks|version)(\/|$|\?)/;
 async function api(path, { method = 'GET', body } = {}) {
   if (path.startsWith('/api/') && !GLOBAL_API.test(path)) {
     if (!PID) throw new Error('open a project first');
@@ -150,16 +150,17 @@ async function api(path, { method = 'GET', body } = {}) {
   }
   const r = await fetch(path, { method, headers: { 'X-Hub-Token': TOKEN, ...(body ? { 'Content-Type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined });
   let data = null; try { data = await r.json(); } catch { /* empty */ }
-  if (!r.ok) throw new Error((data && data.error) || `HTTP ${r.status}`);
+  if (!r.ok) { const e = new Error((data && data.error) || `HTTP ${r.status}`); if (data && data.fix) e.fix = data.fix; if (data && data.detail) e.detail = data.detail; throw e; }
   return data;
 }
-function toast(msg, bad) {
+function toast(msg, bad, fix) {
   const t = document.createElement('div'); t.className = `toast${bad ? ' bad' : ''}`; t.textContent = msg;
-  document.body.appendChild(t); setTimeout(() => t.remove(), bad ? 6000 : 3000);
+  if (fix) { const a = document.createElement('a'); a.href = fix.href; a.textContent = ` ${fix.label} →`; a.style.cssText = 'color:inherit;font-weight:700;text-decoration:underline;display:block;margin-top:4px'; a.onclick = () => t.remove(); t.appendChild(a); }
+  document.body.appendChild(t); setTimeout(() => t.remove(), bad ? (fix ? 12000 : 7000) : 3000);
 }
 async function act(fn, okMsg) {
   try { const r = await fn(); if (okMsg) toast(okMsg); await refresh(); return r; }
-  catch (e) { toast(e.message, true); return null; }
+  catch (e) { toast(e.message, true, e.fix); return null; }
 }
 
 // ── live updates ───────────────────────────────────────────────────────────
@@ -269,7 +270,7 @@ function renderOverview() {
   const spend = OV.stories.reduce((a, s) => a + s.cost, 0);
   const setupBad = !OV.setup.initialized || !OV.setup.jira.configured || !OV.setup.jira.token || !OV.setup.playwright;
   $app.innerHTML = `
-    <h1>Overview</h1><p class="sub">${esc(OV.setup.projectName)} · <span class="mono">${esc(OV.setup.projectRoot)}</span></p>
+    ${oldBanner()}<h1>Overview</h1><p class="sub">${esc(OV.setup.projectName)} · <span class="mono">${esc(OV.setup.projectRoot)}</span></p>
     ${setupBad ? `<div class="banner warn">Setup is incomplete — <a href="#/setup">finish setup</a> before running stories.</div>` : ''}
     <div class="grid kpis">
       <div class="card kpi"><div class="v">${st.length}</div><div class="l">Stories tracked</div></div>
@@ -353,7 +354,11 @@ function appendLog(line) {
   const atEnd = lg.scrollTop + lg.clientHeight >= lg.scrollHeight - 30;
   lg.appendChild(d); if (atEnd) lg.scrollTop = lg.scrollHeight;
 }
-function stageError(st) { return st && st.status === 'failed' && st.error ? `<div class="banner bad"><b>This stage failed.</b> ${esc(st.error)}</div>` : ''; }
+function stageError(st) {
+  if (!st || st.status !== 'failed' || !st.error) return '';
+  const plain = st.errorPlain && st.errorPlain !== st.error;
+  return `<div class="banner bad"><b>This step failed.</b> ${esc(plain ? st.errorPlain : st.error)}${st.errorFix ? ` <a href="${esc(st.errorFix.href)}">${esc(st.errorFix.label)} →</a>` : ''}${plain ? `<details style="margin-top:6px"><summary class="muted" style="cursor:pointer">Technical details</summary><div class="mono" style="font-size:12px;margin-top:4px;word-break:break-word">${esc(st.error)}</div></details>` : ''}</div>`;
+}
 const runBtn = (label, path, primary = true, extra = '') => `<button class="btn ${primary ? 'primary' : ''}" ${STORY.running ? 'disabled' : ''} onclick="runStage('${path}')"${extra}>${esc(label)}</button>`;
 async function runStage(path, body) { selStage = null; await act(() => api(`/api/stories/${encodeURIComponent(STORY.key)}/${path}`, { method: 'POST', body: body || {} }), 'Started'); }
 const costNote = () => `<span class="muted" style="font-size:12px">Runs Claude in the background · model <b>${esc(OV.settings.model || 'default')}</b> · up to ${money(OV.settings.maxBudgetUsd)}</span>`;
@@ -667,7 +672,7 @@ function renderProjects() {
   const a = (CLAUDE && CLAUDE.auth) || null;
   const gt = PROJECTS.globalTasks || {};
   const L = PROJECTS.launchDir;
-  $app.innerHTML = `<h1>Projects</h1><p class="sub">Every QA project on this computer. Open one, or start a new one.</p>
+  $app.innerHTML = `${oldBanner()}<h1>Projects</h1><p class="sub">Every QA project on this computer. Open one, or start a new one.</p>
     ${L ? `<div class="banner info" style="margin-bottom:14px"><div class="row spread"><div>You opened the hub from <b class="mono">${esc(L.path)}</b>${L.empty ? ', an empty folder' : ''}. It is not a QA project yet.</div>
       <button class="btn primary" id="useLaunch">Use this folder as a project</button></div></div>` : ''}
     <div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(300px,1fr));margin-bottom:14px">
@@ -863,6 +868,14 @@ function wireSetup() {
   if (sf) sf.onsubmit = async (e) => { e.preventDefault(); await act(() => api('/api/settings', { method: 'PUT', body: Object.fromEntries(new FormData(sf).entries()) }), 'Saved'); };
 }
 
+let VERSION = null;
+function versionBanner() {
+  const el = document.getElementById('verLine');
+  if (el && VERSION) el.innerHTML = VERSION.outdated ? `<span style="color:var(--warn)">v${esc(VERSION.running)} · v${esc(VERSION.newest)} installed</span>` : `v${esc(VERSION.running || '?')}`;
+}
+const oldBanner = () => (VERSION && VERSION.outdated
+  ? `<div class="banner warn" style="margin-bottom:14px"><b>You're using QA Pilot ${esc(VERSION.running)}, but ${esc(VERSION.newest)} is installed.</b> New features (and fixes) only appear after a restart: close this window or press Ctrl+C where the hub runs, then open it again with <span class="mono">/qa-pilot:hub</span> or the desktop launcher.</div>` : '');
+api('/api/version').then((v) => { VERSION = v; versionBanner(); render(); }).catch(() => {});
 connect();
 api('/api/claude').then((c) => { CLAUDE = c; claudeLine(); }).catch(() => {});
 route();

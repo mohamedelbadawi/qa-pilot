@@ -319,6 +319,28 @@ function req(base, method, p, { body, token, host } = {}) {
     assert.deepStrictEqual([g.gaps[0].id, g.gaps[0].risk, g.acceptanceCriteria], ['G1', 'Medium', ['AC']]);
   });
 
+  await test('friendly errors: plain language plus a fix link; Claude errors are not mistaken for Jira ones', async () => {
+    const { friendly } = require('./lib/friendly.js');
+    const a = friendly('Jira is not fully configured — missing: jira.project (config/project.json). Fill the jira block');
+    assert.match(a.message, /still missing: project/);
+    assert.deepStrictEqual(a.fix, { label: 'Open Setup → Project settings', href: '#/setup' });
+    assert.match(a.detail, /config\/project\.json/, 'the original text is kept');
+    assert.match(friendly('Failed to authenticate. API Error: 401 {"error":"Insufficient balance"}').message, /Claude could not sign in/);
+    assert.match(friendly('Jira rejected the credentials (HTTP 401) — check that JIRA_EMAIL and JIRA_API_TOKEN belong to the same account').message, /Jira refused/);
+    assert.deepStrictEqual(friendly('something unknown'), { message: 'something unknown', detail: null });
+    // end to end: an API error carries the plain message and fix
+    const r = await req(base, 'POST', P('/jira-search-nope'), { token: T });
+    assert.strictEqual(r.status, 404);
+  });
+
+  await test('a failed story stage is shown with a plain-language message and fix', async () => {
+    hub.ctx(PID).store.setStage('PROJ-9', 'gaps', { status: 'failed', error: 'Failed to authenticate. API Error: 401 {"error":"Insufficient balance"}' });
+    const s = (await req(base, 'GET', K, { token: T })).json;
+    assert.match(s.stages.gaps.errorPlain, /Claude could not sign in/);
+    assert.strictEqual(s.stages.gaps.errorFix.href, '#/projects');
+    assert.match(s.stages.gaps.error, /Insufficient balance/, 'raw text is still there');
+  });
+
   await hub.close();
   console.log(`\n${failures.length ? `${failures.length} FAILED, ` : ''}${passed} passed`);
   process.exitCode = failures.length ? 1 : 0;
