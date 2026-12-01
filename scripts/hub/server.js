@@ -199,6 +199,42 @@ function createHub({ projectRoot = null, port = 7380, token = crypto.randomBytes
     });
   }
 
+  // Playwright's own dashboard (`playwright-cli show`): the live browser sessions of a
+  // run — one per project, started on demand on a free port, reused while it runs.
+  const pwDashboards = new Map(); // pid → url
+  // `show` hands the dashboard to a background process. When one is already running it
+  // only prints "Dashboard is running pid=N" — find that process's port to open it.
+  function listenUrlOf(procId) {
+    if (process.platform === 'win32') return null;
+    try {
+      const out = require('node:child_process').spawnSync('lsof', ['-nP', '-a', '-p', String(procId), '-iTCP', '-sTCP:LISTEN'], { encoding: 'utf8', timeout: 5000 }).stdout || '';
+      const m = /:(\d+)\s+\(LISTEN\)/.exec(out);
+      return m ? `http://localhost:${m[1]}` : null;
+    } catch { return null; }
+  }
+  function startPlaywrightDashboard(c) {
+    if (pwDashboards.has(c.pid)) return Promise.resolve({ url: pwDashboards.get(c.pid), reused: true });
+    const local = path.join(c.root, 'node_modules', '.bin', process.platform === 'win32' ? 'playwright-cli.cmd' : 'playwright-cli');
+    if (!fs.existsSync(local)) {
+      return Promise.reject(Object.assign(new Error('the browser driver is not installed in this project — Setup → Install browser'), { status: 409 }));
+    }
+    return new Promise((resolve, reject) => {
+      let url = null;
+      const timer = setTimeout(() => { if (!url) reject(Object.assign(new Error('the Playwright dashboard did not start in time'), { status: 504 })); }, 20000);
+      tasks.run(c.pid, 'pw-dashboard', [{
+        cmd: local, args: ['show', '--port', '0'],
+        onLine: (l) => {
+          if (url) return;
+          const m = /(https?:\/\/(?:localhost|127\.0\.0\.1):\d+\S*)/.exec(l);
+          const running = /Dashboard is running pid=(\d+)/.exec(l);
+          const found = m ? m[1] : running ? listenUrlOf(running[1]) : null;
+          if (found) { url = found; pwDashboards.set(c.pid, url); clearTimeout(timer); resolve({ url, reused: !!running }); }
+          else if (running) { clearTimeout(timer); reject(Object.assign(new Error(`a Playwright dashboard is already running (process ${running[1]}) but its address could not be found — stop it with "Stop dashboard" and try again`), { status: 409 })); }
+        },
+      }], { cwd: c.root, onDone: () => { clearTimeout(timer); emit({ type: 'setup', pid: c.pid }); if (!url) reject(Object.assign(new Error('the Playwright dashboard stopped before it opened'), { status: 500 })); } });
+    });
+  }
+
   function createLauncher() {
     const desk = path.join(home || os.homedir(), 'Desktop');
     const dir = fs.existsSync(desk) ? desk : (home || os.homedir());
@@ -264,6 +300,16 @@ function createHub({ projectRoot = null, port = 7380, token = crypto.randomBytes
     if (R('permissions', 'POST')) { const s = setup.applyPermissions(c.root); emit({ type: 'setup', pid: c.pid }); return ok(s); }
     if (R('jira-test', 'POST')) return ok(await setup.testJira(c.root, { fetch }));
     if (R('wizard', 'POST')) return ok(await startWizard(c));
+    if (r[0] === 'pw-dashboard' && m === 'POST' && !r[1]) return ok(await startPlaywrightDashboard(c));
+    if (r[0] === 'pw-dashboard' && m === 'POST' && r[1] === 'stop') {
+      // `show --kill` stops the background dashboard process itself, not just our launcher.
+      tasks.stop(c.pid, 'pw-dashboard');
+      const local = path.join(c.root, 'node_modules', '.bin', process.platform === 'win32' ? 'playwright-cli.cmd' : 'playwright-cli');
+      pwDashboards.delete(c.pid);
+      if (fs.existsSync(local)) tasks.run(c.pid, 'pw-dashboard-stop', [{ cmd: local, args: ['show', '--kill'] }], { cwd: c.root });
+      return ok({ stopped: true });
+    }
+    if (r[0] === 'pw-dashboard' && m === 'GET') return ok({ url: pwDashboards.get(c.pid) || null });
     if (r[0] === 'tasks' && r[1] && m === 'POST') {
       return ok(tasks.run(c.pid, r[1], setup.setupTaskSteps(r[1], c.root), { cwd: c.root, onDone: () => emit({ type: 'setup', pid: c.pid }) }), 202);
     }
