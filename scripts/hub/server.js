@@ -19,7 +19,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { execSync } = require('node:child_process');
 
-const { createStore, normalizeKey, STAGES, STAGE_LABELS } = require('./lib/store.js');
+const { createStore, normalizeKey, STAGES, STAGE_LABELS, PHASES, MODEL_CHOICES, EFFORTS } = require('./lib/store.js');
 const { createPipeline, listRuns, listSuites, PLUGIN_ROOT } = require('./lib/stages.js');
 const { runClaude } = require('./lib/claude_runner.js');
 const { createRegistry } = require('./lib/registry.js');
@@ -37,7 +37,7 @@ const MIME = {
   '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.log': 'text/plain; charset=utf-8', '.txt': 'text/plain; charset=utf-8',
 };
 
-function createHub({ projectRoot = null, port = 7380, token = crypto.randomBytes(24).toString('hex'), claudeBin = 'claude', spawn, env = process.env, fetch, home } = {}) {
+function createHub({ projectRoot = null, port = 7380, token = crypto.randomBytes(24).toString('hex'), claudeBin = 'claude', spawn, env = process.env, fetch, home, prepareRun } = {}) {
   const registry = createRegistry({ env, pluginRoot: PLUGIN_ROOT });
   const clients = new Set();
   const emit = (ev) => {
@@ -71,7 +71,7 @@ function createHub({ projectRoot = null, port = 7380, token = crypto.randomBytes
     const store = createStore(p.path);
     store.recoverInterrupted();
     const pemit = (ev) => emit({ ...ev, pid });
-    const pipeline = createPipeline({ store, emit: pemit, claudeBin, spawn, env, fetch });
+    const pipeline = createPipeline({ store, emit: pemit, claudeBin, spawn, env, fetch, ...(prepareRun ? { prepare: prepareRun } : {}) });
     const findStoryForRun = (runDir) => {
       const st = store.listStories().find((s) => s.stages.run && s.stages.run.runDir === runDir && !s.suiteOnly);
       return st ? st.key : null;
@@ -110,7 +110,8 @@ function createHub({ projectRoot = null, port = 7380, token = crypto.randomBytes
   }
   function checkClaude() {
     const started = Date.now();
-    const { done } = runClaude({ prompt: 'Reply with the single word OK.', model: 'haiku', tools: '', maxBudgetUsd: 0.05 }, { cwd: os.tmpdir(), claudeBin, spawn, env });
+    const pick = startProject ? ctx(startProject).store.modelFor('check') : { model: 'claude-haiku-5-5', effort: 'low' };
+    const { done } = runClaude({ prompt: 'Reply with the single word OK.', ...pick, tools: '', maxBudgetUsd: 0.05 }, { cwd: os.tmpdir(), claudeBin, spawn, env });
     return done.then(async (r) => {
       claudeCheck = { ok: r.ok, error: r.ok ? null : r.error, checkedAt: new Date().toISOString(), ms: Date.now() - started };
       await refreshClaudeAuth();
@@ -202,7 +203,8 @@ function createHub({ projectRoot = null, port = 7380, token = crypto.randomBytes
     }));
     return {
       pid: c.pid, stages: STAGES, labels: STAGE_LABELS, stories, runs: listRuns(c.root), suites: listSuites(c.root),
-      settings: c.store.settings(), setup: setup.setupStatus(c.root, { claude: claudeCheck }), tasks: tasks.all(c.pid),
+      settings: c.store.settings(), phases: PHASES, modelChoices: MODEL_CHOICES, efforts: EFFORTS,
+      setup: setup.setupStatus(c.root, { claude: claudeCheck }), tasks: tasks.all(c.pid),
     };
   }
 
