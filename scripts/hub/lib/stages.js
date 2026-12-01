@@ -22,6 +22,7 @@ const crypto = require('node:crypto');
 const { STAGES } = require('./store.js');
 const prompts = require('./prompts.js');
 const { runClaude } = require('./claude_runner.js');
+const { spawnSync } = require('node:child_process');
 const live = require('./live.js');
 
 const PLUGIN_ROOT = path.resolve(__dirname, '..', '..', '..');
@@ -105,7 +106,7 @@ function normalizeGaps(o) {
 
 function hashOf(obj) { return crypto.createHash('sha256').update(JSON.stringify(obj)).digest('hex').slice(0, 16); }
 
-function createPipeline({ store, emit = () => {}, claudeBin = 'claude', spawn, env = process.env, fetch } = {}) {
+function createPipeline({ store, emit = () => {}, claudeBin = 'claude', spawn, env = process.env, fetch, prepare = prepareRun } = {}) {
   const root = store.projectRoot;
   const jobs = new Map(); // key → { stage, child, startedAt }
 
@@ -139,22 +140,28 @@ function createPipeline({ store, emit = () => {}, claudeBin = 'claude', spawn, e
   }
 
   // Background Claude for a stage; resolves when it finishes (callers do not await it).
-  function claudeStage(key, stage, opts, onResult) {
+  // phase: which model/effort setting to use (gaps, cases, run, uicheck…).
+  function claudeStage(key, stage, opts, onResult, phase = stage) {
     const settings = store.settings();
+    const pick = store.modelFor(phase);
+    log(key, stage, `▶ model ${pick.model || 'default'}${pick.effort ? ` · effort ${pick.effort}` : ''} (${phase === 'uicheck' ? 'design-check setting' : `${phase} setting`})`);
     const { child, done } = runClaude(
-      { model: settings.model || undefined, maxBudgetUsd: settings.maxBudgetUsd, ...opts },
+      { model: pick.model, effort: pick.effort, maxBudgetUsd: settings.maxBudgetUsd, ...opts },
       { cwd: root, claudeBin, spawn, env, onLine: (l) => log(key, stage, l) },
     );
-    jobs.set(key, { stage, child, startedAt: Date.now() });
+    const startedAt = Date.now();
+    jobs.set(key, { stage, child, startedAt });
     return done.then(async (r) => {
       jobs.delete(key);
-      if (!r.ok) { end(key, stage, { status: 'failed', error: r.error, costUsd: r.costUsd || 0 }); return; }
+      const used = { model: pick.model || null, effort: pick.effort || null, ...(r.usage ? { usage: r.usage } : {}), ...(Number.isFinite(r.toolCalls) ? { toolCalls: r.toolCalls } : {}), durationMs: Date.now() - startedAt };
+      if (r.usage) log(key, stage, `Σ ${r.toolCalls || 0} tool calls · tokens: ${r.usage.input} new input, ${r.usage.cacheWrite} cache write, ${r.usage.cacheRead} cache read, ${r.usage.output} output`);
+      if (!r.ok) { end(key, stage, { status: 'failed', error: r.error, costUsd: r.costUsd || 0, ...used }); return; }
       try {
         const extra = (await onResult(r)) || {};
-        end(key, stage, { status: 'done', costUsd: r.costUsd || 0, ...extra });
+        end(key, stage, { status: 'done', costUsd: r.costUsd || 0, ...used, ...extra });
       } catch (e) {
         log(key, stage, `✖ ${e.message}`);
-        end(key, stage, { status: 'failed', error: e.message, costUsd: r.costUsd || 0 });
+        end(key, stage, { status: 'failed', error: e.message, costUsd: r.costUsd || 0, ...used });
       }
     });
   }
@@ -419,7 +426,8 @@ function createPipeline({ store, emit = () => {}, claudeBin = 'claude', spawn, e
       if (!SUITE_RE.test(String(suite)) || String(suite).includes('..')) throw httpError(400, `bad suite name "${suite}"`);
       if (!fs.existsSync(path.join(root, 'test', suite))) throw httpError(404, `test/${suite} does not exist`);
       const settings = store.settings();
-      const runMode = mode === 'sequential' || mode === 'parallel' ? mode : settings.runMode;
+      const asked = mode === 'parallel' ? 'parallel' : mode === 'efficient' || mode === 'sequential' ? 'efficient' : settings.runMode;
+      const runMode = asked === 'parallel' ? 'parallel' : 'efficient';
       const onlySpecs = Array.isArray(specs) ? [...new Set(specs.map(String))].filter((f) => /^test\/[^\0]+\.md$/.test(f) && !f.includes('..') && fs.existsSync(path.join(root, f))) : null;
       if (Array.isArray(specs) && !onlySpecs.length) throw httpError(400, 'none of those spec files exist any more');
       const jobKey = key || store.createStory(`SUITE-${(hashOf(suite).replace(/\D/g, '') || '1').slice(0, 6)}`, { title: `Suite ${suite}`, suiteOnly: suite }).key;
@@ -429,6 +437,9 @@ function createPipeline({ store, emit = () => {}, claudeBin = 'claude', spawn, e
       // run report each one (progress.js) while the hub watches the progress file.
       const specFiles = onlySpecs || listSpecFiles(root, suite);
       const progressRel = path.relative(root, store.artifactPath(jobKey, 'progress')).split(path.sep).join('/');
+      // Efficient mode: the hub does the setup (drivers, tool check, run folder, settings) with
+      // plain scripts — no tokens — and hands Claude a short run card instead of the skill docs.
+      const prep = runMode === 'efficient' ? prepare(root, specFiles, settings) : null;
       begin(jobKey, 'run');
       try { fs.rmSync(store.artifactPath(jobKey, 'progress'), { force: true }); } catch { /* ignore */ }
       store.writeArtifact(jobKey, 'live', { startedAt: new Date().toISOString(), suite, specs: specFiles, rows: live.scenariosFor(root, specFiles) });
@@ -436,26 +447,63 @@ function createPipeline({ store, emit = () => {}, claudeBin = 'claude', spawn, e
       const watch = setInterval(() => {
         try { const m = fs.statSync(store.artifactPath(jobKey, 'progress')).mtimeMs; if (m !== lastMtime) { lastMtime = m; emit({ type: 'live', key: jobKey }); } } catch { /* no progress yet */ }
       }, 700);
-      log(jobKey, 'run', `▶ Claude is running test/${suite}${onlySpecs ? ` — only ${onlySpecs.length} spec file(s) that failed` : ''} (${runMode}, autonomous)`);
-      const runDone = claudeStage(jobKey, 'run', {
-        prompt: prompts.runPrompt({ suite, pluginRoot: PLUGIN_ROOT, mode: runMode, target: settings.targetUrl, environment: settings.environment, specs: onlySpecs, progressFile: progressRel }),
+      log(jobKey, 'run', `▶ Claude is running test/${suite}${onlySpecs ? ` — only ${onlySpecs.length} spec file(s) that failed` : ''} (${runMode === 'efficient' ? 'efficient: run card, one browser' : 'parallel: full skill'}, autonomous)`);
+      if (prep) log(jobKey, 'run', `▶ prepared by the hub: ${prep.runDir} · session ${prep.session} · drivers ${prep.drivers.join(', ')}`);
+      const runDone = claudeStage(jobKey, 'run', prep ? {
+        prompt: prompts.runCard({ pluginRoot: PLUGIN_ROOT, specs: specFiles, ...prep, target: settings.targetUrl, progressFile: progressRel }),
+        tools: prompts.CARD_TOOLS,
+        allowedTools: prompts.CARD_ALLOWED_TOOLS,
+        disallowedTools: prompts.RUN_DISALLOWED_TOOLS,
+        permissionMode: 'acceptEdits',
+      } : {
+        prompt: prompts.runPrompt({ suite, pluginRoot: PLUGIN_ROOT, mode: 'parallel', target: settings.targetUrl, environment: settings.environment, specs: onlySpecs, progressFile: progressRel }),
         allowedTools: prompts.RUN_ALLOWED_TOOLS,
         disallowedTools: prompts.RUN_DISALLOWED_TOOLS,
         permissionMode: 'acceptEdits',
       }, (r) => {
         const m = /RUN_DIR=(executions\/[^\s`'"]+)/.exec(String(r.result || ''));
-        let runDir = m ? m[1].replace(/\/$/, '') : null;
+        let runDir = m ? m[1].replace(/\/$/, '') : prep ? prep.runDir : null;
         if (!runDir || !fs.existsSync(path.join(root, runDir))) runDir = newestRunSince(root, startedAt);
         if (!runDir) throw new Error('the run finished but no executions/ folder was written');
         const summary = readSummary(root, runDir);
         log(jobKey, 'run', `✔ ${runDir}: ${summary ? countsLine(summary.summary) : 'no run-summary.json'}`);
         return { runDir, summary: summary ? summary.summary : null };
-      });
+      }, specFiles.some((f) => { try { return /^\s*(?:\d+[.)]\s*|-\s*)?ui-check:/im.test(fs.readFileSync(path.join(root, f), 'utf8')); } catch { return false; } }) ? 'uicheck' : 'run');
       runDone.finally(() => { clearInterval(watch); emit({ type: 'live', key: jobKey }); });
       return { started: 'run', key: jobKey };
     },
   };
   return P;
+}
+
+// Run the plugin's own setup scripts for a card run and read the non-secret settings.
+function prepareRun(root, specFiles, settings) {
+  const S = path.join(PLUGIN_ROOT, 'skills', 'test-execution', 'scripts');
+  const call = (script, args) => {
+    const r = spawnSync(process.execPath, [path.join(S, script), ...args], { cwd: root, encoding: 'utf8', timeout: 90000 });
+    const line = String(r.stdout || '').trim().split('\n').pop();
+    try { return JSON.parse(line); } catch { throw httpError(500, `${script} did not answer: ${String(r.stderr || r.stdout || '').trim().slice(0, 200)}`); }
+  };
+  const drivers = (call('spec_drivers.js', specFiles).drivers || ['browser']);
+  if (drivers.includes('mobile')) throw httpError(409, 'mobile specs run in the chat with /execute-mobile-test — not from the hub');
+  if (drivers.includes('browser')) {
+    const tools = call('preflight.js', ['--needs', drivers.join(',')]);
+    if (!tools['playwright-cli'] || !tools['playwright-cli'].ok) throw httpError(409, 'the browser driver is not installed in this project — Setup → Install browser');
+  }
+  const init = call('init_run.js', []);
+  const session = Object.keys(init.sessions || {})[0];
+  if (!init.runDir || !session) throw httpError(500, 'init_run.js did not create a run folder');
+  let cfg = {};
+  try { cfg = JSON.parse(fs.readFileSync(path.join(root, 'config', 'project.json'), 'utf8')); } catch { /* legacy project */ }
+  const environment = settings.environment || cfg.defaultEnvironment || null;
+  let env = {};
+  try { if (environment) env = JSON.parse(fs.readFileSync(path.join(root, 'environments', `${environment}.json`), 'utf8')); } catch { /* none */ }
+  const lm = cfg.login && cfg.login.mode;
+  return {
+    runDir: init.runDir, session, sessionDir: init.sessions[session].dir, drivers, environment,
+    portalUrl: env.portalUrl || null, userHandles: Object.keys(env.users || {}),
+    loginMode: lm === 'session' ? 'session' : 'fresh', // per-test / missing / unknown → fresh (the skill's rule)
+  };
 }
 
 function listSpecFiles(root, suite) {
