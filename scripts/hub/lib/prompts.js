@@ -187,13 +187,100 @@ function runCard({ pluginRoot, specs, runDir, session, sessionDir, drivers, envi
     '',
     '## Rules (from the test-execution skill)',
     ...CARD_RULES.map((r) => `- ${r}`),
-    '- Unsure whether a result is right? Mark it warning with the reason — never a pass.',
+    '',
+    '## Verdicts',
+    '- Console errors that already appear on every page load, before any step of yours (e.g. blocked font/stylesheet loads, ad scripts), are ONE site-wide defect: report them once in "defects" with scenario "site-wide", and judge each scenario only on NEW console errors or failed requests caused by its own steps.',
+    '- passed = every Expect is met. failed = an Expect is not met (the app answered wrong). blocked = the scenario could not be tested (undefined data, missing user, no such control and the spec leaves the expected behaviour open).',
+    '- warning only when an Expect is ambiguous or only partly met — say which part in the note. Never use warning for a known baseline issue.',
+    '- Never use `--force`, `force: true` or a JavaScript click: if something covers the element (an ad, a cookie banner), close it or scroll, then click again; if it still cannot be clicked, that is the finding.',
     '',
     '## At the end',
     `1. Write ${runDir}/run-summary.json: {"schemaVersion":2,"title":"<suite> — <date>","date":"<YYYY-MM-DD>","run":{"startedAt","endedAt","durationMs","mode":"sequential","environment","targetUrl","loginMode"},"summary":{"total","passed","failed","blocked","naDescoped":0,"notRun","warnings","flaky"},"testCases":[{"name":"<N>. <scenario name>","spec":"<spec path>","status","durationMs","screenshots":[{"path":"<relative to the run folder>","caption"}],"steps":[{"desc","status","note"}]}],"defects":[{"id","title","severity":"Critical|High|Medium|Low","scenario":"<N>. <scenario name>","steps":[…],"expected","actual","evidence":["<relative path>"]}]}. Take times from ${progressFile} (Read it once).`,
     `2. Write ${runDir}/report.md: one table of scenarios with verdicts, then each defect (title, steps, expected vs actual, severity, evidence).`,
     `3. \`node "${R}/skills/extent-report/scripts/make_html_report.js" ${runDir}/run-summary.json ${runDir}/extent-report.html\``,
     `4. Finish with one line: RUN_DIR=${runDir}`,
+  ].join('\n');
+}
+
+// One test-case session (change A): the card's facts and rules, but only the scenario(s)
+// of this session, a browser that the hub has already opened, and the verdict returned as
+// structured output — the hub records progress and writes the report itself.
+const SCENARIO_RESULT_SCHEMA = {
+  type: 'object',
+  properties: {
+    results: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          n: { type: 'integer', description: 'The scenario number from the spec.' },
+          status: { type: 'string', enum: ['passed', 'failed', 'blocked', 'warning', 'flaky'] },
+          note: { type: 'string', description: 'One line: what you observed.' },
+          steps: { type: 'array', items: { type: 'object', properties: { desc: { type: 'string' }, status: { type: 'string', enum: ['passed', 'failed', 'blocked', 'warning'] }, note: { type: 'string' } }, required: ['desc', 'status', 'note'] } },
+          screenshots: { type: 'array', items: { type: 'string' }, description: 'Paths of the screenshots you took for this scenario.' },
+          defects: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                title: { type: 'string' }, severity: { type: 'string', enum: ['Critical', 'High', 'Medium', 'Low'] },
+                siteWide: { type: 'boolean', description: 'true for an issue present on every page load, not caused by this scenario' },
+                steps: { type: 'array', items: { type: 'string' } }, expected: { type: 'string' }, actual: { type: 'string' },
+                evidence: { type: 'array', items: { type: 'string' } },
+              },
+              required: ['title', 'severity', 'siteWide', 'steps', 'expected', 'actual', 'evidence'],
+            },
+          },
+        },
+        required: ['n', 'status', 'note', 'steps', 'screenshots', 'defects'],
+      },
+    },
+  },
+  required: ['results'],
+};
+
+function scenarioCard({ pluginRoot, spec, header, blocks, runDir, session, sessionDir, drivers, environment, portalUrl, target, loginMode, userHandles, known = [], position }) {
+  const R = pluginRoot;
+  const cli = `npx playwright-cli -s=${session}`;
+  const other = drivers.filter((d) => d !== 'browser');
+  // Everything up to "## This test case" is identical for every test case of a run, so the
+  // prompt cache can reuse it; only the last section changes.
+  return [
+    'You are running test cases for QA Pilot, autonomously: nobody is watching — do not ask questions.',
+    'Everything is prepared. Do NOT explore the project, do NOT read skill documents unless a rule below says so, do NOT write report files — return your verdict as structured output.',
+    '',
+    '## Run',
+    `- Target: ${target || portalUrl || 'the spec\'s Target: line'}${environment ? ` · environment: ${environment} (environments/${environment}.json)` : ''} · login mode: ${loginMode}${userHandles.length ? ` · test users: ${userHandles.join(', ')}` : ''}.`,
+    `- The browser session \`${session}\` is ALREADY OPEN (the hub opened it; earlier test cases may have used it). Start with \`${cli} goto <url>\`. Do not open or close it.`,
+    `- Save screenshots and snapshots under ${sessionDir}/screenshots and ${sessionDir}/logs, named s<N>-<what>.png / .yml.`,
+    ...(other.length ? [`- Before the first ${other.join('/')} step read ${R}/skills/${other.includes('api') ? 'api-integration' : other.includes('db') ? 'db-integration' : other.includes('ui-check') ? 'ui-check' : 'ask-kb'}/SKILL.md (and the matching skill for each other prefix).`] : []),
+    '',
+    '## Browser commands (one command per Bash call — no pipes, no `;`/`&&`, never write to /tmp)',
+    `- Navigate: \`${cli} goto <url>\` · reload: \`${cli} reload\`.`,
+    `- Find elements: \`${cli} snapshot --filename=${sessionDir}/logs/s<N>-<what>.yml\`, then the Grep tool on that file for the element's text to get its ref (e.g. e123). Never print a whole snapshot.`,
+    `- Act: \`${cli} click <ref>\` · \`${cli} fill <ref> "<text>"\` · \`${cli} select <ref> <value>\` · \`${cli} press Enter\`. Refs change after navigation: snapshot again.`,
+    `- Verify visibility: \`${cli} eval "() => getComputedStyle(document.querySelector('<css>')).display"\` — text in the DOM is not proof it is shown.`,
+    `- Evidence: \`${cli} screenshot --filename=${sessionDir}/screenshots/s<N>-<what>.png\` (at least one per test case) and \`${cli} console error\`.`,
+    `- If a command fails unexpectedly, read ${R}/skills/browser-driver/references/experience/gotchas.md once before deciding retry vs defect.`,
+    ...(loginMode === 'session' && userHandles.length ? [`- If a test case needs a logged-in user, read ${R}/skills/browser-driver/references/tools/login-state.md first.`] : []),
+    `- A secret field ({ "envSecret": … } in the environment file): read ${R}/skills/browser-driver/references/tools/fill-secret.md first.`,
+    '',
+    '## Rules (from the test-execution skill)',
+    ...CARD_RULES.map((r) => `- ${r}`),
+    '',
+    '## Verdicts',
+    '- Console errors that already appear on every page load before any step of yours (e.g. blocked font/stylesheet loads, ad scripts) are a site-wide issue: report them once as a defect with siteWide: true (unless listed as known below) and judge the test case only on NEW errors or failed requests its own steps cause.',
+    '- passed = every Expect is met. failed = an Expect is not met (the app answered wrong). blocked = it could not be tested (undefined data, missing user, the spec leaves the expected behaviour open).',
+    '- warning only when an Expect is ambiguous or only partly met — say which part. Never use warning for a known or site-wide issue.',
+    '- Never use `--force`, `force: true` or a JavaScript click: if something covers the element (an ad, a cookie banner), close it or scroll, then click again; if it still cannot be clicked, that is the finding.',
+    '',
+    '## Return (structured output): one entry per test case below — n, status, note, steps (desc/status/note), screenshots (the paths you saved), defects (title, severity, siteWide, steps, expected, actual, evidence paths).',
+    '',
+    '## This test case',
+    `- ${blocks.length === 1 ? `Test case ${position}` : `Test cases ${position} — a stateful chain: run them in order`} · spec ${spec}${header.length ? ` (${header.join(' · ')})` : ''}`,
+    ...(known.length ? [`- Known site-wide issues, already reported — do NOT report them again: ${known.join(' · ')}`] : []),
+    '',
+    ...blocks.map((b) => b.text),
   ].join('\n');
 }
 
@@ -212,4 +299,4 @@ const CARD_ALLOWED_TOOLS = [
 ];
 const RUN_DISALLOWED_TOOLS = ['Read(./.env)', 'Read(./.env.*)', 'Bash(cat .env*)', 'Bash(git push:*)', 'Bash(curl:*)'];
 
-module.exports = { GAPS_SCHEMA, CASES_SCHEMA, GAP_CATEGORIES, gapsPrompt, casesPrompt, runPrompt, runCard, CARD_RULES, CARD_TOOLS, CARD_ALLOWED_TOOLS, RUN_ALLOWED_TOOLS, RUN_DISALLOWED_TOOLS };
+module.exports = { GAPS_SCHEMA, CASES_SCHEMA, GAP_CATEGORIES, gapsPrompt, casesPrompt, runPrompt, runCard, scenarioCard, SCENARIO_RESULT_SCHEMA, CARD_RULES, CARD_TOOLS, CARD_ALLOWED_TOOLS, RUN_ALLOWED_TOOLS, RUN_DISALLOWED_TOOLS };
