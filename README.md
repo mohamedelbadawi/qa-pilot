@@ -14,6 +14,8 @@ Open it with `/agentex:hub` in Claude Code, from a terminal (`node <plugin>/scri
 | **Test runs** | Pass-rate trend, unstable (flip-flopping) scenarios, every run with its report. Open a run to **re-run only its failures** or **file its defects on Jira**: Claude drafts the bugs, you edit them, a dry run shows the exact writes, and nothing is filed before **Approve and file**. |
 | **Suites** | Run any `test/` folder with one click. |
 
+While a run goes, the **Execute** step lists every test case of the spec — waiting, running, then passed / failed / blocked with a one-line note, its Jira key and duration — and the defects found hang under the test case that found them. Filing a defect on Jira also links the bug to that test case's issue.
+
 Every Jira write — test cases or bugs — needs the explicit approval of the exact plan; a changed plan must be approved again. Background steps use **your own Claude Code login** (your Claude plan or API key) with a per-step budget; gap review, case and bug drafting run with no tools at all, and test runs use a tool allowlist that cannot read `.env`. Hub state lives in `.agentex/hub/` and `~/.qa-pilot/`.
 
 ## Story to test (new in QA Pilot)
@@ -38,7 +40,7 @@ Needs a `jira` block in `config/project.json` and `JIRA_EMAIL` + `JIRA_API_TOKEN
 
 **Agentic QA for Claude Code — an agent plans, runs, and reports your tests so you don't click through them by hand.**
 
-[![Version](https://img.shields.io/badge/version-0.31.3-blue.svg)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.32.0-blue.svg)](./CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](./LICENSE)
 [![Claude Code Plugin](https://img.shields.io/badge/Claude%20Code-Plugin-8A2BE2.svg)](https://docs.anthropic.com/en/docs/claude-code)
 [![Playwright](https://img.shields.io/badge/Playwright-CLI-2EAD33.svg?logo=playwright&logoColor=white)](https://www.npmjs.com/package/@playwright/cli)

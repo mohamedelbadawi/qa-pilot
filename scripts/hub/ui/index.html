@@ -65,6 +65,18 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent-soft
 .pill.failed, .pill.High { background: var(--bad-soft); color: var(--bad); }
 .pill.skipped { background: var(--panel-2); color: var(--muted); }
 .pill.warn { background: var(--warn-soft); color: var(--warn); }
+.tcrow { border-top: 1px solid var(--line); padding: 10px 4px; }
+.tcrow:first-child { border-top: 0; }
+.tcrow .top { display: flex; gap: 10px; align-items: center; }
+.tcrow .nm { flex: 1; min-width: 0; font-weight: 600; }
+.tcrow .sub2 { color: var(--muted); font-size: 12.5px; margin: 2px 0 0 34px; }
+.tcrow .bugs { margin: 6px 0 0 34px; display: grid; gap: 4px; }
+.bugline { background: var(--bad-soft); border-radius: 7px; padding: 5px 9px; font-size: 13px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.sdot { width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; font-weight: 700; flex: none; background: var(--panel-2); color: var(--muted); }
+.sdot.passed { background: var(--ok-soft); color: var(--ok); } .sdot.failed { background: var(--bad-soft); color: var(--bad); }
+.sdot.blocked, .sdot.warning, .sdot.flaky { background: var(--warn-soft); color: var(--warn); }
+.sdot.running { background: var(--accent-soft); color: var(--accent); animation: pulse 1.2s infinite; }
+.pill.blocked, .pill.flaky, .pill.warning { background: var(--warn-soft); color: var(--warn); }
 .chip { font: 12px var(--mono); background: var(--panel-2); border-radius: 6px; padding: 0 6px; margin-right: 4px; }
 .muted { color: var(--muted); } .mono { font-family: var(--mono); font-size: 12.5px; }
 .empty { color: var(--muted); text-align: center; padding: 28px; }
@@ -429,11 +441,33 @@ function stagePanel(stage, s) {
         <div class="row"><select id="runMode"><option value="parallel" ${OV.settings.runMode === 'parallel' ? 'selected' : ''}>Parallel — one browser per spec</option><option value="sequential" ${OV.settings.runMode === 'sequential' ? 'selected' : ''}>Sequential — one browser</option></select>
         ${s.suiteOnly ? `<button class="btn primary" id="runBtn" ${s.running ? 'disabled' : ''}>Run again</button>` : `<button class="btn primary" id="runBtn" ${s.running || s.stages.spec.status !== 'done' ? 'disabled' : ''}>${r.status === 'done' ? 'Run again' : 'Run tests'}</button>`}${costNote()}</div>
         <div class="row" style="margin-top:8px">${pwBtn('btn small')}<span class="muted" style="font-size:12px">Watch the test browsers live while the run is going.</span></div>
+        ${s.live ? `<div class="card" style="margin-top:12px;background:var(--panel-2)"><h2 style="margin-bottom:6px">Test cases</h2>${scenarioTable(s.live)}</div>` : ''}
         ${r.status === 'done' && r.runDir ? `<div class="banner ok" style="margin-top:14px"><div class="row spread"><div><b>Run finished</b> · <span class="mono">${esc(r.runDir)}</span></div>${countsBar(r.summary)}</div>
           <div class="row" style="margin-top:8px"><a class="btn small primary" target="_blank" href="${fileUrl(r.runDir + '/extent-report.html')}">Open report dashboard ↗</a><a class="btn small" target="_blank" href="${fileUrl(r.runDir + '/report.md')}">report.md</a><a class="btn small" href="#/run/${encodeURIComponent(r.runDir.split('/').pop())}">Run page · file bugs</a></div></div>` : ''}</div>`;
     }
   }
   return '';
+}
+
+const SDOT = { passed: '✓', failed: '✗', blocked: '⊘', warning: '!', flaky: '~', running: '●', pending: '', notrun: '–', viewMismatch: '≠', na: '–' };
+const STATUS_WORD = { pending: 'Waiting', running: 'Running', passed: 'Passed', failed: 'Failed', blocked: 'Blocked', warning: 'Warning', flaky: 'Flaky', notrun: 'Not run', viewMismatch: 'Design mismatch', na: 'N/A' };
+function scenarioTable(live, { filing = false } = {}) {
+  if (!live || !live.rows.length) return '<p class="muted">No scenarios were found in the spec — expecting a numbered "## Scenarios" list.</p>';
+  const c = live.counts;
+  const pct = Math.round((c.done / Math.max(1, c.total)) * 100);
+  const head = `<div class="row spread" style="margin-bottom:8px"><b>${c.done} of ${plural(c.total, 'test case')} finished</b>
+    <span class="mono muted" style="font-size:12px">${c.passed || 0}✓ ${c.failed || 0}✗ ${c.blocked || 0}⊘${c.warning ? ` ${c.warning}!` : ''}${c.running ? ` · ${c.running} running` : ''}</span></div>
+    <div class="bar" style="height:6px;margin-bottom:6px"><span class="p" style="width:${(c.passed / c.total) * 100}%"></span><span class="w" style="width:${((c.warning || 0) + (c.flaky || 0)) / c.total * 100}%"></span><span class="b" style="width:${(c.blocked || 0) / c.total * 100}%"></span><span class="f" style="width:${(c.failed || 0) / c.total * 100}%"></span></div>`;
+  const rows = live.rows.map((r) => `<div class="tcrow">
+      <div class="top"><span class="sdot ${esc(r.status)}">${esc(SDOT[r.status] || '')}</span><span class="nm">${esc(r.name)}</span>
+        ${r.jira ? `<span class="chip" title="Test case on Jira">${esc(r.jira)}</span>` : ''}
+        <span class="pill ${r.status === 'passed' ? 'done' : esc(r.status)}">${esc(STATUS_WORD[r.status] || r.status)}</span>
+        ${r.durationMs ? `<span class="mono muted" style="font-size:12px">${(r.durationMs / 1000).toFixed(r.durationMs < 10000 ? 1 : 0)} s</span>` : ''}</div>
+      ${r.note || (r.evidence && r.evidence.length) ? `<div class="sub2">${esc(r.note || '')}${(r.evidence || []).slice(0, 3).map((e) => ` <a target="_blank" href="${fileUrl(e)}">screenshot ↗</a>`).join('')}</div>` : ''}
+      ${r.bugs.length ? `<div class="bugs">${r.bugs.map((b) => `<div class="bugline"><span class="pill ${/high|critical/i.test(b.severity) ? 'failed' : 'warn'}">${esc(b.severity || 'bug')}</span><span>🐞 ${esc(b.title)}</span>${b.filed ? `<a target="_blank" rel="noreferrer" href="${esc(b.filed.url || '#')}" class="mono">${esc(b.filed.key)}</a><span class="muted">filed on Jira${r.jira ? ` · linked to ${esc(r.jira)}` : ''}</span>` : filing ? '<span class="muted">not filed yet</span>' : ''}</div>`).join('')}</div>` : ''}
+    </div>`).join('');
+  const orphans = (live.orphanBugs || []).length ? `<div class="tcrow"><div class="muted" style="font-size:12.5px;margin-bottom:4px">Defects not tied to one scenario</div><div class="bugs" style="margin-left:0">${live.orphanBugs.map((b) => `<div class="bugline"><span class="pill warn">${esc(b.severity || 'bug')}</span><span>🐞 ${esc(b.title)}</span>${b.filed ? `<a target="_blank" rel="noreferrer" href="${esc(b.filed.url || '#')}" class="mono">${esc(b.filed.key)}</a>` : ''}</div>`).join('')}</div></div>` : '';
+  return head + rows + orphans;
 }
 
 function casesPanel(s, stage) {
@@ -746,8 +780,8 @@ function renderRun() {
   const plan = v.plan;
   $app.innerHTML = `<div class="row spread"><div><h1>${esc(s.title || v.runId)}</h1><p class="sub" style="margin:0"><span class="mono">${esc(v.runId)}</span>${s.run && s.run.environment ? ` · ${esc(s.run.environment)}` : ''}</p></div>
       <div class="row"><a class="btn primary" target="_blank" href="${fileUrl(`executions/${v.runId}/extent-report.html`)}">Report dashboard ↗</a>${failed.length ? `<button class="btn" id="rerunBtn">Re-run ${failed.length} failed</button>` : ''}${pwBtn()}</div></div>
-    <div class="card" style="margin:16px 0"><div class="row spread"><h2>Results</h2>${countsBar(s.summary)}</div>
-      <table><thead><tr><th>Scenario</th><th>Status</th><th>Spec</th></tr></thead><tbody>${cases.map((t) => `<tr><td>${esc(t.name)}</td><td><span class="pill ${t.status === 'passed' ? 'done' : t.status === 'failed' ? 'failed' : t.status === 'warning' ? 'warn' : ''}">${esc(t.status)}</span></td><td class="mono muted" style="font-size:12px">${esc(t.spec || '')}</td></tr>`).join('') || '<tr><td colspan="3" class="muted">No scenario data.</td></tr>'}</tbody></table></div>
+    <div class="card" style="margin:16px 0"><div class="row spread"><h2>Test cases</h2>${countsBar(s.summary)}</div>
+      ${cases.length ? scenarioTable(v.scenarios, { filing: true }) : '<p class="muted">No scenario data.</p>'}</div>
     <div class="stage-body"><div>
       <div class="card"><div class="row spread"><h2>File defects on Jira</h2>${v.defects.length ? `<button class="btn ${drafts.length ? '' : 'primary'}" id="draftBtn" ${v.running || v.status === 'drafting' ? 'disabled' : ''}>${drafts.length ? 'Draft again' : `Draft ${plural(v.defects.length, 'bug report')}`}</button>` : ''}</div>
         ${!v.defects.length ? '<p class="muted">This run found no defects.</p>' : !drafts.length ? `<p class="muted">${plural(v.defects.length, 'defect')} found. Claude drafts a Jira bug for each from the run's report and screenshots (no tools, nothing written). You review them before anything is filed.</p><ul>${v.defects.map((d) => `<li><span class="pill ${/high|critical/i.test(d.severity) ? 'failed' : /medium/i.test(d.severity) ? 'warn' : ''}">${esc(d.severity)}</span> ${esc(d.title)}</li>`).join('')}</ul>` : ''}
@@ -769,6 +803,7 @@ function bugCard(d, v) {
       <label class="f">Severity<span>your Jira's values, e.g. Major</span><input type="text" name="severity" list="sevList" value="${esc(f('severity'))}"><datalist id="sevList">${['Critical', 'Major', 'High', 'Medium', 'Minor', 'Low'].map((x) => `<option value="${x}">`).join('')}</datalist></label>
       <label class="f">Assignee email<input type="text" name="assignedTo" value="${esc(f('assignedTo'))}"></label>
       <label class="f">Link type<span>e.g. Relates</span><input type="text" name="linkType" value="${esc(f('linkType'))}"></label>
+      <label class="f">Test case to link<span>${d.scenario ? `found by "${esc(d.scenario)}"` : 'optional Jira key'}</span><input type="text" name="testCaseId" value="${esc(f('testCaseId'))}" placeholder="PROJ-71"></label>
       <label class="f" style="grid-column:1/-1">Summary<textarea name="summary">${esc(f('summary'))}</textarea></label>
       <label class="f" style="grid-column:1/-1">Steps to reproduce<span>one per line</span><textarea name="steps" rows="4">${esc((Array.isArray(f('steps')) ? f('steps') : String(f('steps')).split('\n')).join('\n'))}</textarea></label>
       <label class="f">Expected<textarea name="expected">${esc(f('expected'))}</textarea></label>
