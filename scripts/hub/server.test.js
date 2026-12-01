@@ -1,0 +1,305 @@
+'use strict';
+// Offline tests for the QA Pilot Hub: HTTP security, the story pipeline end to end
+// with a FAKE `claude` (injected spawn) and a FAKE Jira (injected fetch), and the
+// background-run plumbing. No network, no real Claude, no browser.
+// Run: node scripts/hub/server.test.js
+const assert = require('node:assert');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const http = require('node:http');
+const { EventEmitter } = require('node:events');
+const { PassThrough } = require('node:stream');
+const { createHub } = require('./server.js');
+const { buildArgs, childEnv, describeEvent } = require('./lib/claude_runner.js');
+
+let passed = 0; const failures = [];
+async function test(name, fn) {
+  try { await fn(); passed++; console.log(`  ok - ${name}`); }
+  catch (e) { failures.push(name); console.error(`  FAIL - ${name}: ${e.stack || e.message}`); }
+}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function until(fn, ms = 4000) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) { const v = await fn(); if (v) return v; await sleep(25); }
+  throw new Error('timed out waiting');
+}
+
+const SENTINEL = 'SENTINEL-HUB-JIRA-TOKEN-5566';
+for (const n of ['JIRA_EMAIL', 'JIRA_API_TOKEN']) delete process.env[n];
+
+function project() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qa-pilot-hub-'));
+  fs.mkdirSync(path.join(dir, 'config'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'config', 'project.json'), JSON.stringify({ name: 'Shop', defaultEnvironment: 'qc', jira: { site: 'example', project: 'PROJ', assignee: 'qa.engineer@example.com' } }));
+  fs.writeFileSync(path.join(dir, '.env'), `JIRA_EMAIL=qa.engineer@example.com\nJIRA_API_TOKEN=${SENTINEL}\n`);
+  fs.mkdirSync(path.join(dir, 'environments'));
+  fs.writeFileSync(path.join(dir, 'environments', 'qc.json'), '{"portalUrl":"https://shop.example.com"}');
+  return dir;
+}
+
+// ── fake Jira ─────────────────────────────────────────────────────────────
+const STORY = {
+  key: 'PROJ-9',
+  fields: { issuetype: { name: 'Story' }, summary: 'Customer leaves a review', status: { name: 'Ready' },
+    parent: { key: 'PROJ-1', fields: { summary: 'Reviews', issuetype: { name: 'Epic' } } }, issuelinks: [], subtasks: [] },
+  renderedFields: { description: '<p>Leave a review with name, email, text.</p>' },
+};
+const EPIC = { key: 'PROJ-1', fields: { issuetype: { name: 'Epic' }, summary: 'Reviews', status: { name: 'Open' } }, renderedFields: { description: '<p>Moderated.</p>' } };
+function fakeJira() {
+  const calls = [];
+  let created = 70;
+  const routes = [
+    { match: '/rest/api/3/issue/PROJ-9?', json: STORY },
+    { match: '/rest/api/3/issue/PROJ-1?', json: EPIC },
+    { method: 'POST', match: '/search/jql', json: (c) => (String(c.body).includes('summary ~') || String(c.body).includes('text ~') ? { issues: [{ key: 'PROJ-9', fields: { summary: 'Customer leaves a review', status: { name: 'Ready' } } }] } : { issues: [] }) },
+    { match: '/issue/createmeta/PROJ/issuetypes/10004', json: { total: 3, fields: [{ fieldId: 'summary', required: true }, { fieldId: 'description' }, { fieldId: 'assignee' }] } },
+    { match: '/issue/createmeta/PROJ/issuetypes', json: { issueTypes: [{ id: '10001', name: 'Story' }, { id: '10004', name: 'Task' }] } },
+    { match: '/rest/api/3/user/search', json: [{ accountId: 'acc-9', emailAddress: 'qa.engineer@example.com' }] },
+    { match: '/rest/api/3/issueLinkType', json: { issueLinkTypes: [{ id: '1', name: 'Relates' }] } },
+    { method: 'POST', match: '/rest/api/3/issueLink', status: 201, text: '' },
+    { method: 'POST', match: '/rest/api/3/issue', json: () => ({ key: `PROJ-${++created}` }) },
+  ];
+  const fn = async (url, opts = {}) => {
+    const call = { url: String(url), method: opts.method || 'GET', body: opts.body };
+    calls.push(call);
+    for (const r of routes) {
+      if ((r.method || 'GET') !== call.method || !call.url.includes(r.match)) continue;
+      const status = r.status || 200;
+      const json = typeof r.json === 'function' ? r.json(call) : r.json;
+      return { ok: status < 300, status, text: async () => (r.text !== undefined ? r.text : JSON.stringify(json || {})) };
+    }
+    return { ok: false, status: 404, text: async () => '{"errorMessages":["not routed"]}' };
+  };
+  fn.calls = calls;
+  return fn;
+}
+
+// ── fake claude: answers by the stage it recognises in the prompt ─────────
+const GAPS_OUT = { summary: 'Ready apart from limits.', acceptanceCriteria: ['A review shows a thank-you'], gaps: [
+  { id: 'G1', category: 'negative-path', missing: 'No max length', risk: 'High', question: 'Max review length?', options: ['500', '1000'] },
+  { id: 'G2', category: 'states', missing: 'No moderation state', risk: 'Medium', question: 'Shown before moderation?', options: [] },
+] };
+const CASES_OUT = { uncovered: ['G2: unanswered'], cases: [
+  { title: 'Shopper || Reviews || user submits a valid review', kind: 'happy', priority: 'High', covers: ['AC1'], steps: [
+    { type: 'action', text: 'Open a product', expected: '' }, { type: 'validate', text: 'Submit a review', expected: 'Thank-you shown' }] },
+  { title: 'Shopper || Reviews || user exceeds the max length', kind: 'gap', priority: 'Medium', covers: ['G1'], steps: [
+    { type: 'validate', text: 'Type 1001 characters and submit', expected: 'Rejected with a length message' }] },
+] };
+function fakeSpawn(projectDir, seen) {
+  return (bin, args, opts) => {
+    seen.push({ bin, args, env: opts.env });
+    const child = new EventEmitter();
+    child.stdout = new PassThrough(); child.stderr = new PassThrough();
+    child.kill = () => { child.killed = true; child.stdout.end(); setImmediate(() => child.emit('close', 143)); };
+    const prompt = args[args.indexOf('-p') + 1];
+    setImmediate(() => {
+      const out = (ev) => child.stdout.write(`${JSON.stringify(ev)}\n`);
+      out({ type: 'system', subtype: 'init', model: 'fake' });
+      if (/HANG/.test(prompt) || /Reply with the single word OK/.test(prompt) && seen.hang) return; // never finishes
+      let result = { type: 'result', subtype: 'success', is_error: false, result: 'done', total_cost_usd: 0.012 };
+      if (/reviewing ONE Jira user story/.test(prompt)) result.structured_output = GAPS_OUT;
+      else if (/designing test cases/.test(prompt)) result.structured_output = CASES_OUT;
+      else if (/Run the QA Pilot test suite/.test(prompt)) {
+        const runDir = path.join(projectDir, 'executions', 'execu_2026-12-01_10-00-00');
+        fs.mkdirSync(runDir, { recursive: true });
+        fs.writeFileSync(path.join(runDir, 'run-summary.json'), JSON.stringify({ schemaVersion: 2, title: 'PROJ-9 run', run: { startedAt: '2026-12-01T10:00:00Z', durationMs: 60000 }, summary: { total: 2, passed: 1, failed: 1, blocked: 0 }, defects: [{ id: 1, title: 'Length not enforced', severity: 'Medium' }] }));
+        fs.writeFileSync(path.join(runDir, 'extent-report.html'), '<html>report</html>');
+        out({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Bash', input: { command: 'npx playwright-cli -s=x open' } }] } });
+        result.result = 'All done.\nRUN_DIR=executions/execu_2026-12-01_10-00-00';
+      } else if (/single word OK/.test(prompt)) result.result = 'OK';
+      out({ type: 'assistant', message: { content: [{ type: 'text', text: 'working on it' }] } });
+      out(result);
+      child.stdout.end();
+      setImmediate(() => child.emit('close', 0));
+    });
+    return child;
+  };
+}
+
+function req(base, method, p, { body, token, host } = {}) {
+  return new Promise((resolve, reject) => {
+    const u = new URL(p, base);
+    const r = http.request(u, { method, headers: { ...(token ? { 'X-Hub-Token': token } : {}), ...(body ? { 'Content-Type': 'application/json' } : {}), ...(host ? { Host: host } : {}) } }, (res) => {
+      let data = ''; res.on('data', (d) => { data += d; }); res.on('end', () => { let json = null; try { json = JSON.parse(data); } catch { /* text */ } resolve({ status: res.statusCode, json, text: data, headers: res.headers }); });
+    });
+    r.on('error', reject);
+    if (body) r.write(JSON.stringify(body));
+    r.end();
+  });
+}
+
+(async () => {
+  await test('claude_runner: args, child env scrubbing and event descriptions', async () => {
+    const a = buildArgs({ prompt: 'hi', model: 'sonnet', maxBudgetUsd: 2, jsonSchema: { type: 'object' }, tools: '' });
+    assert.deepStrictEqual(a.slice(0, 5), ['-p', 'hi', '--output-format', 'stream-json', '--verbose']);
+    assert.ok(a.includes('--json-schema') && a.includes('--max-budget-usd') && a[a.indexOf('--tools') + 1] === '');
+    const env = childEnv({ PATH: '/bin', CLAUDECODE: '1', CLAUDE_CODE_SESSION_ID: 'x', ANTHROPIC_API_KEY: 'k', ANTHROPIC_BASE_URL: 'u', CLAUDE_CODE_DESKTOP_APP_VERSION: '1' });
+    assert.deepStrictEqual(env, { PATH: '/bin' }, 'a hosted session\'s identity and credentials are dropped');
+    assert.strictEqual(childEnv({ ANTHROPIC_API_KEY: 'k' }).ANTHROPIC_API_KEY, 'k', 'a user\'s own key in a plain terminal is kept');
+    assert.match(describeEvent({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Bash', input: { command: 'ls' } }] } })[0], /🔧 Bash: ls/);
+  });
+
+  const dir = project();
+  const seen = [];
+  const jira = fakeJira();
+  const hub = createHub({ projectRoot: dir, port: 0, spawn: fakeSpawn(dir, seen), fetch: jira });
+  const link = await hub.listen();
+  const base = new URL(link).origin;
+  const T = hub.token;
+
+  await test('security: the page needs no token, every API and file call does; foreign Host is refused', async () => {
+    const page = await req(base, 'GET', '/');
+    assert.strictEqual(page.status, 200);
+    assert.ok(page.text.includes(T), 'the page carries this launch\'s token');
+    assert.strictEqual((await req(base, 'GET', '/api/overview')).status, 403);
+    assert.strictEqual((await req(base, 'GET', '/api/overview', { token: 'wrong' })).status, 403);
+    assert.strictEqual((await req(base, 'GET', '/api/overview', { token: T, host: 'evil.example:80' })).status, 403);
+    assert.strictEqual((await req(base, 'GET', '/api/overview', { token: T })).status, 200);
+  });
+
+  await test('setup reports presence of Jira credentials, never their values', async () => {
+    const r = await req(base, 'GET', '/api/setup', { token: T });
+    assert.strictEqual(r.json.jira.token, true);
+    assert.strictEqual(r.json.jira.configured, true);
+    assert.ok(!r.text.includes(SENTINEL));
+  });
+
+  await test('files: only executions/ and test/; .env and traversal refused', async () => {
+    fs.mkdirSync(path.join(dir, 'test', 's1'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'test', 's1', 'a.md'), '# Spec');
+    assert.strictEqual((await req(base, 'GET', `/files?p=test/s1/a.md&t=${T}`)).status, 200);
+    assert.strictEqual((await req(base, 'GET', `/files?p=.env&t=${T}`)).status, 403);
+    assert.strictEqual((await req(base, 'GET', `/files?p=test/../.env&t=${T}`)).status, 403);
+    assert.strictEqual((await req(base, 'GET', `/files?p=config/project.json&t=${T}`)).status, 403);
+  });
+
+  await test('Jira search returns stories and marks tracked ones', async () => {
+    const r = await req(base, 'GET', '/api/jira/search?q=review', { token: T });
+    assert.strictEqual(r.status, 200, r.text);
+    assert.strictEqual(r.json.issues[0].key, 'PROJ-9');
+    assert.strictEqual(r.json.issues[0].tracked, false);
+  });
+
+  await test('bad keys and untracked stories are rejected', async () => {
+    assert.strictEqual((await req(base, 'POST', '/api/stories', { token: T, body: { key: '../etc' } })).status, 400);
+    assert.strictEqual((await req(base, 'GET', '/api/stories/PROJ-404', { token: T })).status, 404);
+  });
+
+  const K = '/api/stories/PROJ-9';
+  const story = async () => (await req(base, 'GET', K, { token: T })).json;
+
+  await test('pipeline: add → context (Jira read) → gaps (Claude, no tools, JSON schema)', async () => {
+    assert.strictEqual((await req(base, 'POST', '/api/stories', { token: T, body: { key: 'proj-9' } })).status, 201);
+    await until(async () => (await story()).stages.context.status === 'done');
+    const s1 = await story();
+    assert.strictEqual(s1.title, 'Customer leaves a review');
+    assert.strictEqual(s1.epic.id, 'PROJ-1');
+    assert.strictEqual((await req(base, 'POST', `${K}/gaps`, { token: T })).status, 202);
+    await until(async () => (await story()).stages.gaps.status === 'done');
+    const s2 = await story();
+    assert.strictEqual(s2.gaps.gaps.length, 2);
+    assert.strictEqual(s2.stages.answers.status, 'waiting');
+    assert.ok(s2.stages.gaps.costUsd > 0);
+    const call = seen.find((c) => c.args.includes('--json-schema'));
+    assert.strictEqual(call.args[call.args.indexOf('--tools') + 1], '', 'pure-reasoning stage has no tools');
+    assert.ok(!JSON.stringify(call.args).includes(SENTINEL), 'no credential in the prompt');
+    assert.ok(s2.logs.gaps.some((l) => /working on it/.test(l)), 'Claude progress is logged');
+  });
+
+  await test('answers: a skipped question stays open; then cases are drafted', async () => {
+    const r = await req(base, 'POST', `${K}/answers`, { token: T, body: { answers: [{ id: 'G1', answer: '1000' }, { id: 'G2', skipped: true }] } });
+    assert.strictEqual(r.status, 200, r.text);
+    assert.deepStrictEqual(r.json.map((a) => a.skipped), [false, true]);
+    await req(base, 'POST', `${K}/cases`, { token: T });
+    await until(async () => (await story()).stages.cases.status === 'done');
+    const s = await story();
+    assert.strictEqual(s.cases.cases.length, 2);
+    assert.deepStrictEqual(s.cases.cases[0].steps[0], { type: 'action', text: 'Open a product' }, 'action steps lose the empty expected');
+    const prompt = seen.find((c) => /designing test cases/.test(c.args[1])).args[1];
+    assert.match(prompt, /"answer": "1000"/);
+  });
+
+  await test('create is refused before a validated plan, without approval, or with a stale plan hash', async () => {
+    assert.strictEqual((await req(base, 'POST', `${K}/create`, { token: T, body: { approve: true } })).status, 409);
+    const v = await req(base, 'POST', `${K}/validate`, { token: T, body: { selected: [1, 2], artifactType: 'Task', linkType: 'Relates' } });
+    assert.strictEqual(v.status, 200, v.text);
+    assert.strictEqual(v.json.ok, true, JSON.stringify(v.json.out));
+    assert.ok(!jira.calls.some((c) => c.method === 'POST' && /\/rest\/api\/3\/issue$/.test(c.url)), 'the dry run wrote nothing');
+    assert.strictEqual((await req(base, 'POST', `${K}/create`, { token: T, body: { planHash: v.json.hash } })).status, 400, 'no approve flag');
+    assert.strictEqual((await req(base, 'POST', `${K}/create`, { token: T, body: { approve: true, planHash: 'stale' } })).status, 409);
+    assert.strictEqual((await story()).stages.create.status, 'waiting');
+  });
+
+  await test('a blocked dry run (no issue type) returns the live options and stays waiting', async () => {
+    const v = await req(base, 'POST', `${K}/validate`, { token: T, body: { selected: [1] } });
+    assert.strictEqual(v.json.ok, false);
+    const b = v.json.out.blocked.find((x) => x.reason === 'missing-artifact-type');
+    assert.ok(b && b.options.length, JSON.stringify(v.json.out));
+    assert.strictEqual((await story()).stages.select.status, 'waiting');
+  });
+
+  await test('approve → creates on Jira → spec with keys, answers and open questions', async () => {
+    const v = await req(base, 'POST', `${K}/validate`, { token: T, body: { selected: [1, 2], artifactType: 'Task', linkType: 'Relates' } });
+    const c = await req(base, 'POST', `${K}/create`, { token: T, body: { approve: true, planHash: v.json.hash } });
+    assert.strictEqual(c.status, 200, c.text);
+    assert.strictEqual(c.json.ok, true, JSON.stringify(c.json));
+    assert.strictEqual((await story()).stages.create.created, 2);
+    const sp = await req(base, 'POST', `${K}/spec`, { token: T, body: { target: 'https://shop.example.com/p/1' } });
+    assert.strictEqual(sp.status, 200, sp.text);
+    const md = fs.readFileSync(path.join(dir, 'test', 'PROJ-9', 'PROJ-9.md'), 'utf8');
+    assert.match(md, /\[PROJ-71\]/);
+    assert.match(md, /\*\*Q:\*\* Max review length\? \*\*A:\*\* 1000/);
+    assert.match(md, /## Open questions\n- G2: Shown before moderation\?/);
+    assert.match(md, /^Target: https:\/\/shop\.example\.com\/p\/1$/m);
+  });
+
+  await test('run: background Claude with the test-execution prompt, tool allowlist; result linked', async () => {
+    assert.strictEqual((await req(base, 'POST', `${K}/run`, { token: T, body: { mode: 'parallel' } })).status, 202);
+    await until(async () => (await story()).stages.run.status === 'done');
+    const s = await story();
+    assert.strictEqual(s.stages.run.runDir, 'executions/execu_2026-12-01_10-00-00');
+    assert.strictEqual(s.stages.run.summary.failed, 1);
+    const call = seen.find((x) => /Run the QA Pilot test suite/.test(x.args[1]));
+    assert.match(call.args[1], /test\/PROJ-9/);
+    assert.ok(call.args.includes('--allowedTools') && call.args.includes('--disallowedTools'));
+    assert.ok(call.args.includes('Read(./.env)'), '.env reads are denied');
+    const ov = (await req(base, 'GET', '/api/overview', { token: T })).json;
+    assert.strictEqual(ov.runs[0].defects[0].title, 'Length not enforced');
+    assert.strictEqual(ov.stories[0].created, 2);
+  });
+
+  await test('one job per story at a time; cancel stops it', async () => {
+    seen.hang = true;
+    const dir2 = project();
+    const hub2 = createHub({ projectRoot: dir2, port: 0, spawn: (b, a, o) => { const c = fakeSpawn(dir2, [])(b, ['-p', 'HANG'], o); return c; }, fetch: fakeJira() });
+    const b2 = new URL(await hub2.listen()).origin;
+    await req(b2, 'POST', '/api/stories', { token: hub2.token, body: { key: 'PROJ-9' } });
+    await until(async () => (await req(b2, 'GET', K, { token: hub2.token })).json.stages.context.status === 'done');
+    assert.strictEqual((await req(b2, 'POST', `${K}/gaps`, { token: hub2.token })).status, 202);
+    assert.strictEqual((await req(b2, 'POST', `${K}/gaps`, { token: hub2.token })).status, 409, 'second job refused');
+    assert.strictEqual((await req(b2, 'POST', `${K}/cancel`, { token: hub2.token })).status, 200);
+    await until(async () => (await req(b2, 'GET', K, { token: hub2.token })).json.stages.gaps.status === 'failed');
+    await hub2.close();
+  });
+
+  await test('restart: a stage left running is marked interrupted', async () => {
+    const st = hub.store.setStage('PROJ-9', 'run', { status: 'running' });
+    assert.strictEqual(st.stages.run.status, 'running');
+    const hub3 = createHub({ projectRoot: dir, port: 0, spawn: fakeSpawn(dir, []), fetch: jira });
+    assert.strictEqual(hub3.store.getStory('PROJ-9').stages.run.status, 'failed');
+    assert.match(hub3.store.getStory('PROJ-9').stages.run.error, /interrupted/);
+  });
+
+  await test('nothing the hub stored or served contains the Jira token', async () => {
+    const all = [];
+    const walk = (d) => { for (const n of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, n.name); if (n.isDirectory()) walk(p); else all.push(fs.readFileSync(p, 'utf8')); } };
+    walk(path.join(dir, '.agentex', 'hub'));
+    assert.ok(all.length > 5);
+    assert.ok(all.every((t) => !t.includes(SENTINEL)));
+  });
+
+  await hub.close();
+  console.log(`\n${failures.length ? `${failures.length} FAILED, ` : ''}${passed} passed`);
+  process.exitCode = failures.length ? 1 : 0;
+})();

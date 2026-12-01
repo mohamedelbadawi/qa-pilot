@@ -8,7 +8,8 @@
   "exclude": [
     "skills/browser-testing",
     "docs/contributing",
-    ".claude-plugin/icon.png"
+    ".claude-plugin/icon.png",
+    ".claude-plugin/marketplace.json"
   ],
   "transforms": [
     [

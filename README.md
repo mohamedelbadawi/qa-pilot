@@ -2,6 +2,23 @@
 
 > **QA Pilot is a fork of [AgenTeX](https://github.com/MhmdElGazzar/agentex) by Mohamed Elgazzar** (MIT), adding `/story-to-test`: Jira story → gap review → your answers → test cases you pick → created on Jira → executed. Everything else below is AgenTeX and works the same.
 
+## QA Pilot Hub — everything from the browser (new in 0.30)
+
+```
+/hub
+```
+
+or, from a terminal in your project folder: `node <plugin>/scripts/hub/server.js`
+
+A local dashboard (http://127.0.0.1:7380, only reachable from your machine, protected by a per-launch token) where you run the whole flow without the chat:
+
+- **Stories** — search your Jira project and add a story; the hub reads it with its epic, linked issues and sub-tasks.
+- **Pipeline per story** — Context → Gap review → Your answers → Test cases → Pick & validate → Create on Jira → Spec → Execute, each with a button, its status, cost and a live activity log.
+- **Your decisions are forms** — answer gap questions (or leave them open), tick the cases to create, pick the Jira issue type and link type from your project's real options, and approve the exact write plan. Nothing is written to Jira before **Approve and create on Jira**.
+- **Tracking** — overview KPIs (stories, waiting for you, cases on Jira, pass rate, defects, Claude spend), every test run with its results and a link to its interactive report, and any `test/` suite runnable with one click.
+
+Stages marked "runs Claude in the background" start Claude Code headless (`claude -p`) with **your own Claude Code login** and a per-stage budget you set on the Setup page (press **Check** there once). Gap review and case drafting run with no tools at all; test runs use an allowlist that cannot read `.env`. State lives in `.agentex/hub/`.
+
 ## Story to test (new in QA Pilot)
 
 ```
@@ -24,7 +41,7 @@ Needs a `jira` block in `config/project.json` and `JIRA_EMAIL` + `JIRA_API_TOKEN
 
 **Agentic QA for Claude Code — an agent plans, runs, and reports your tests so you don't click through them by hand.**
 
-[![Version](https://img.shields.io/badge/version-0.29.0-blue.svg)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.30.0-blue.svg)](./CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](./LICENSE)
 [![Claude Code Plugin](https://img.shields.io/badge/Claude%20Code-Plugin-8A2BE2.svg)](https://docs.anthropic.com/en/docs/claude-code)
 [![Playwright](https://img.shields.io/badge/Playwright-CLI-2EAD33.svg?logo=playwright&logoColor=white)](https://www.npmjs.com/package/@playwright/cli)
@@ -76,7 +93,7 @@ See [docs/](./docs/) for the full reference on any feature.
 
 ### What you run, and what it uses
 
-12 commands, 18 skills and 3 subagents. Solid arrows: a command runs a skill. Dotted arrows: work handed to a subagent.
+13 commands, 18 skills and 3 subagents. Solid arrows: a command runs a skill. Dotted arrows: work handed to a subagent.
 
 ```mermaid
 flowchart LR
@@ -88,6 +105,7 @@ flowchart LR
     c_estimate_story["/estimate-story"]
     c_execute_mobile_test["/execute-mobile-test"]
     c_execute_test["/execute-test"]
+    c_hub["/hub"]
     c_import_swagger["/import-swagger"]
     c_init_test["/init-test"]
     c_story_to_test["/story-to-test"]

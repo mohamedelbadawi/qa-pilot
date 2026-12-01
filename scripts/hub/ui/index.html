@@ -1,0 +1,615 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>QA Pilot Hub</title>
+<style>
+:root {
+  --bg: #f6f7f9; --panel: #ffffff; --panel-2: #f1f3f6; --line: #e3e6eb; --text: #16191f; --muted: #626b78;
+  --accent: #2f5bea; --accent-soft: #e8eefe; --ok: #1f8a4c; --ok-soft: #e4f4ea; --warn: #b26a00; --warn-soft: #fdf1dc;
+  --bad: #c62f3a; --bad-soft: #fbe6e8; --wait: #7a4fd6; --wait-soft: #efe8fd; --radius: 10px;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, Helvetica, Arial, sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #0f1115; --panel: #171a20; --panel-2: #1e222a; --line: #2a2f39; --text: #e8eaee; --muted: #9aa3b2;
+    --accent: #7c9bff; --accent-soft: #1e2744; --ok: #4cc27f; --ok-soft: #15291e; --warn: #f0b04c; --warn-soft: #2e2413;
+    --bad: #ff6b74; --bad-soft: #321a1d; --wait: #b79bff; --wait-soft: #261e3d; }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body { min-height: 100vh; }
+body { font: 14px/1.5 var(--sans); background: var(--bg); color: var(--text); display: grid; grid-template-columns: 220px 1fr; align-items: start; }
+a { color: var(--accent); text-decoration: none; } a:hover { text-decoration: underline; }
+button, input, select, textarea { font: inherit; color: inherit; }
+nav.side { background: var(--panel); border-right: 1px solid var(--line); padding: 18px 12px; display: flex; flex-direction: column; gap: 2px; position: sticky; top: 0; height: 100vh; }
+.brand { display: flex; align-items: center; gap: 10px; padding: 4px 10px 18px; font-weight: 700; font-size: 15px; letter-spacing: .2px; }
+.brand .mark { width: 26px; height: 26px; border-radius: 7px; background: var(--accent); color: #fff; display: grid; place-items: center; font-size: 13px; }
+nav.side a { display: flex; align-items: center; justify-content: space-between; padding: 8px 10px; border-radius: 8px; color: var(--muted); font-weight: 500; }
+nav.side a:hover { background: var(--panel-2); text-decoration: none; color: var(--text); }
+nav.side a.on { background: var(--accent-soft); color: var(--accent); }
+nav.side .count { font-size: 12px; background: var(--wait-soft); color: var(--wait); border-radius: 999px; padding: 0 8px; font-weight: 600; }
+nav.side .foot { margin-top: auto; padding: 10px; font-size: 12px; color: var(--muted); }
+.dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); margin-right: 6px; vertical-align: middle; }
+.dot.live { background: var(--ok); } .dot.off { background: var(--bad); }
+main { padding: 26px 32px 60px; min-width: 0; }
+h1 { font-size: 22px; margin: 0 0 4px; letter-spacing: -.2px; } h2 { font-size: 15px; margin: 0 0 12px; }
+.sub { color: var(--muted); margin: 0 0 22px; }
+.grid { display: grid; gap: 14px; }
+.kpis { grid-template-columns: repeat(auto-fit, minmax(128px, 1fr)); margin-bottom: 18px; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px 18px; }
+.kpi .v { font-size: 26px; font-weight: 700; letter-spacing: -.5px; } .kpi .l { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .5px; }
+.row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.spread { justify-content: space-between; }
+table { width: 100%; border-collapse: collapse; }
+th { text-align: left; font-size: 12px; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: .4px; padding: 8px 10px; border-bottom: 1px solid var(--line); }
+td { padding: 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+td.mono { white-space: nowrap; }
+tr.click { cursor: pointer; } tr.click:hover td { background: var(--panel-2); }
+.btn { border: 1px solid var(--line); background: var(--panel); padding: 7px 14px; border-radius: 8px; cursor: pointer; font-weight: 600; white-space: nowrap; }
+.btn:hover { background: var(--panel-2); } .btn:disabled { opacity: .5; cursor: not-allowed; }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; } .btn.primary:hover { filter: brightness(1.07); }
+.btn.danger { background: var(--bad); border-color: var(--bad); color: #fff; }
+.btn.small { padding: 4px 10px; font-size: 13px; }
+input[type=text], input[type=url], input[type=number], select, textarea { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; min-width: 0; }
+textarea { width: 100%; min-height: 60px; resize: vertical; }
+input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent-soft); border-color: var(--accent); }
+.pill { display: inline-block; font-size: 12px; font-weight: 600; padding: 1px 9px; border-radius: 999px; background: var(--panel-2); color: var(--muted); white-space: nowrap; }
+.pill.done, .pill.passed, .pill.Low { background: var(--ok-soft); color: var(--ok); }
+.pill.running, .pill.Medium { background: var(--accent-soft); color: var(--accent); }
+.pill.waiting { background: var(--wait-soft); color: var(--wait); }
+.pill.failed, .pill.High { background: var(--bad-soft); color: var(--bad); }
+.pill.skipped { background: var(--panel-2); color: var(--muted); }
+.pill.warn { background: var(--warn-soft); color: var(--warn); }
+.chip { font: 12px var(--mono); background: var(--panel-2); border-radius: 6px; padding: 0 6px; margin-right: 4px; }
+.muted { color: var(--muted); } .mono { font-family: var(--mono); font-size: 12.5px; }
+.empty { color: var(--muted); text-align: center; padding: 28px; }
+.pipe { display: flex; gap: 4px; }
+.pipe i { width: 18px; height: 6px; border-radius: 3px; background: var(--line); display: block; }
+.pipe i.done { background: var(--ok); } .pipe i.running { background: var(--accent); animation: pulse 1.2s infinite; }
+.pipe i.waiting { background: var(--wait); } .pipe i.failed { background: var(--bad); } .pipe i.skipped { background: var(--muted); opacity: .5; }
+@keyframes pulse { 50% { opacity: .35; } }
+.stepper { display: grid; grid-template-columns: repeat(8, 1fr); gap: 6px; margin: 18px 0 18px; }
+.step { border: 1px solid var(--line); background: var(--panel); border-radius: 9px; padding: 9px 10px; cursor: pointer; text-align: left; }
+.step .n { font-size: 11px; color: var(--muted); font-weight: 600; } .step .t { font-weight: 600; font-size: 13px; }
+.step.sel { outline: 2px solid var(--accent); border-color: var(--accent); }
+.step.done { border-top: 3px solid var(--ok); } .step.running { border-top: 3px solid var(--accent); }
+.step.waiting { border-top: 3px solid var(--wait); } .step.failed { border-top: 3px solid var(--bad); } .step.skipped { border-top: 3px solid var(--muted); }
+.stage-body { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 14px; align-items: start; }
+@media (max-width: 1150px) { .stage-body { grid-template-columns: 1fr; } .stepper { grid-template-columns: repeat(4, 1fr); } }
+.log { background: #0d1014; color: #cfd6e2; border-radius: var(--radius); padding: 12px; font: 12px/1.55 var(--mono); height: 460px; overflow: auto; white-space: pre-wrap; word-break: break-word; }
+.log .ln { padding: 1px 0; } .log .err { color: #ff8f96; } .log .ok { color: #7fe0a6; }
+.prose { white-space: pre-wrap; background: var(--panel-2); border-radius: 8px; padding: 10px 12px; max-height: 320px; overflow: auto; }
+.gap { border: 1px solid var(--line); border-radius: 9px; padding: 12px 14px; margin-bottom: 10px; }
+.gap .q { font-weight: 600; margin: 4px 0 8px; }
+.opts label { display: flex; gap: 8px; align-items: flex-start; padding: 4px 0; cursor: pointer; }
+.case { border: 1px solid var(--line); border-radius: 9px; margin-bottom: 8px; background: var(--panel); }
+.case summary { list-style: none; cursor: pointer; padding: 10px 12px; display: flex; gap: 10px; align-items: center; }
+.case summary::-webkit-details-marker { display: none; }
+.case .body { padding: 0 12px 12px 44px; }
+.case ol { margin: 6px 0; padding-left: 18px; } .case li { margin: 3px 0; }
+.exp { color: var(--ok); }
+.banner { border-radius: 9px; padding: 10px 14px; margin-bottom: 14px; border: 1px solid var(--line); }
+.banner.warn { background: var(--warn-soft); border-color: transparent; } .banner.bad { background: var(--bad-soft); border-color: transparent; }
+.banner.ok { background: var(--ok-soft); border-color: transparent; } .banner.info { background: var(--accent-soft); border-color: transparent; }
+.bar { display: flex; height: 8px; border-radius: 4px; overflow: hidden; background: var(--line); min-width: 120px; }
+.bar span { display: block; } .bar .p { background: var(--ok); } .bar .f { background: var(--bad); } .bar .b { background: var(--warn); } .bar .w { background: #d8b440; }
+.toast { position: fixed; right: 20px; bottom: 20px; background: var(--text); color: var(--bg); padding: 10px 16px; border-radius: 9px; font-weight: 500; max-width: 420px; box-shadow: 0 8px 24px rgba(0,0,0,.2); }
+.toast.bad { background: var(--bad); color: #fff; }
+label.f { display: grid; gap: 4px; font-size: 13px; font-weight: 600; } label.f span { color: var(--muted); font-weight: 500; }
+.formgrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+.check { display: flex; gap: 10px; padding: 9px 0; border-bottom: 1px solid var(--line); }
+.check:last-child { border-bottom: 0; } .check .i { width: 22px; text-align: center; }
+.split { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; } @media (max-width: 1000px) { .split { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<nav class="side">
+  <div class="brand"><div class="mark">QA</div>QA Pilot Hub</div>
+  <a href="#/" data-nav="overview">Overview <span class="count" id="waitCount" hidden></span></a>
+  <a href="#/stories" data-nav="stories">Stories</a>
+  <a href="#/runs" data-nav="runs">Test runs</a>
+  <a href="#/suites" data-nav="suites">Suites</a>
+  <a href="#/setup" data-nav="setup">Setup</a>
+  <div class="foot"><span class="dot" id="liveDot"></span><span id="liveTxt">connecting…</span><div id="projName" class="mono" style="margin-top:6px"></div></div>
+</nav>
+<main id="app"><div class="empty">Loading…</div></main>
+<script>
+'use strict';
+const TOKEN = '__HUB_TOKEN__';
+const $app = document.getElementById('app');
+let OV = null;               // last /api/overview
+let STORY = null;            // last story view
+let view = { name: 'overview' };
+let selStage = null;         // selected stage tab on the story page
+const draft = { answers: {}, pick: null, jira: {}, spec: null };
+
+const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const fileUrl = (p) => `/files?p=${encodeURIComponent(p)}&t=${TOKEN}`;
+const fmtDate = (s) => (s ? new Date(s).toLocaleString() : '—');
+const money = (n) => `$${(Number(n) || 0).toFixed(2)}`;
+const STATUS_TXT = { pending: 'Not started', running: 'Running', waiting: 'Needs you', done: 'Done', failed: 'Failed', skipped: 'Skipped' };
+
+async function api(path, { method = 'GET', body } = {}) {
+  const r = await fetch(path, { method, headers: { 'X-Hub-Token': TOKEN, ...(body ? { 'Content-Type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined });
+  let data = null; try { data = await r.json(); } catch { /* empty */ }
+  if (!r.ok) throw new Error((data && data.error) || `HTTP ${r.status}`);
+  return data;
+}
+function toast(msg, bad) {
+  const t = document.createElement('div'); t.className = `toast${bad ? ' bad' : ''}`; t.textContent = msg;
+  document.body.appendChild(t); setTimeout(() => t.remove(), bad ? 6000 : 3000);
+}
+async function act(fn, okMsg) {
+  try { const r = await fn(); if (okMsg) toast(okMsg); await refresh(); return r; }
+  catch (e) { toast(e.message, true); return null; }
+}
+
+// ── live updates ───────────────────────────────────────────────────────────
+let refreshTimer = null;
+function connect() {
+  const es = new EventSource(`/api/events?t=${TOKEN}`);
+  es.onopen = () => { document.getElementById('liveDot').className = 'dot live'; document.getElementById('liveTxt').textContent = 'live'; };
+  es.onerror = () => { document.getElementById('liveDot').className = 'dot off'; document.getElementById('liveTxt').textContent = 'reconnecting…'; };
+  es.onmessage = (m) => {
+    const ev = JSON.parse(m.data);
+    if (ev.type === 'log' && STORY && ev.key === STORY.key) {
+      (STORY.logs[ev.stage] = STORY.logs[ev.stage] || []).push(ev.line);
+      if ((selStage || currentStage(STORY)) === ev.stage) appendLog(ev.line);
+      return;
+    }
+    if (ev.type === 'hello') return;
+    clearTimeout(refreshTimer); refreshTimer = setTimeout(refresh, 250);
+  };
+}
+
+// ── routing ────────────────────────────────────────────────────────────────
+function route() {
+  const h = location.hash.replace(/^#\/?/, '');
+  const [a, b] = h.split('/');
+  if (a === 'story' && b) { if (!view.key || view.key !== decodeURIComponent(b)) { selStage = null; Object.assign(draft, { answers: {}, pick: null, jira: {}, spec: null }); } view = { name: 'story', key: decodeURIComponent(b) }; }
+  else view = { name: a || 'overview' };
+  document.querySelectorAll('nav.side a').forEach((x) => x.classList.toggle('on', x.dataset.nav === (view.name === 'story' ? 'stories' : view.name)));
+  refresh();
+}
+window.addEventListener('hashchange', route);
+
+async function refresh() {
+  try {
+    OV = await api('/api/overview');
+    if (view.name === 'story') STORY = await api(`/api/stories/${encodeURIComponent(view.key)}`);
+  } catch (e) { $app.innerHTML = `<div class="banner bad">${esc(e.message)}</div>`; return; }
+  document.getElementById('projName').textContent = OV.setup.projectName;
+  const waiting = OV.stories.filter((s) => Object.values(s.stages).includes('waiting')).length;
+  const wc = document.getElementById('waitCount'); wc.hidden = !waiting; wc.textContent = waiting;
+  render();
+}
+let renderPending = false;
+function render() {
+  // Never rebuild the page under the user's cursor: wait until they leave the field.
+  const a = document.activeElement;
+  if (a && $app.contains(a) && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) && a.type !== 'radio' && a.type !== 'checkbox') {
+    if (!renderPending) { renderPending = true; a.addEventListener('blur', () => { renderPending = false; setTimeout(render, 0); }, { once: true }); }
+    return;
+  }
+  const keepScroll = window.scrollY;
+  ({ overview: renderOverview, stories: renderStories, story: renderStory, runs: renderRuns, suites: renderSuites, setup: renderSetup }[view.name] || renderOverview)();
+  window.scrollTo(0, keepScroll);
+}
+
+// ── shared bits ────────────────────────────────────────────────────────────
+const pipe = (stages) => `<div class="pipe" title="${OV.stages.map((s) => `${OV.labels[s]}: ${STATUS_TXT[stages[s]]}`).join(' · ')}">${OV.stages.map((s) => `<i class="${stages[s]}"></i>`).join('')}</div>`;
+function countsBar(s) {
+  if (!s) return '<span class="muted">—</span>';
+  const tot = s.total || ((s.passed || 0) + (s.failed || 0) + (s.blocked || 0) + (s.warnings || 0)) || 1;
+  const w = (n) => `${((n || 0) / tot) * 100}%`;
+  return `<div class="row" style="gap:8px"><div class="bar"><span class="p" style="width:${w(s.passed)}"></span><span class="w" style="width:${w(s.warnings)}"></span><span class="b" style="width:${w(s.blocked)}"></span><span class="f" style="width:${w(s.failed)}"></span></div><span class="mono">${s.passed || 0}✓ ${s.failed || 0}✗ ${s.blocked || 0}⊘${s.warnings ? ` ${s.warnings}!` : ''}</span></div>`;
+}
+function nextAction(s) {
+  if (s.running) return `<span class="pill running">${esc(OV.labels[s.running])}…</span>`;
+  for (const st of OV.stages) if (s.stages[st] === 'waiting') return `<span class="pill waiting">${esc(OV.labels[st])}</span>`;
+  for (const st of OV.stages) if (s.stages[st] === 'failed') return `<span class="pill failed">${esc(OV.labels[st])} failed</span>`;
+  if (s.stages.run === 'done') return '<span class="pill done">Executed</span>';
+  const next = OV.stages.find((st) => s.stages[st] === 'pending');
+  return next ? `<span class="pill">Next: ${esc(OV.labels[next])}</span>` : '';
+}
+function storiesTable(list) {
+  if (!list.length) return view.name === 'stories' ? '<div class="empty">No stories yet — search Jira above to add one.</div>' : '<div class="empty">No stories yet. Add one from <a href="#/stories">Stories</a>.</div>';
+  return `<table><thead><tr><th>Story</th><th>Progress</th><th>Status</th><th>Gaps</th><th>Cases</th><th>On Jira</th><th>Last run</th><th>Spend</th></tr></thead><tbody>${list.map((s) => `
+    <tr class="click" onclick="location.hash='#/story/${encodeURIComponent(s.key)}'">
+      <td><b class="mono">${esc(s.key)}</b><div>${esc(s.title || (s.suiteOnly ? `Suite ${s.suiteOnly}` : ''))}</div>${s.epic ? `<div class="muted" style="font-size:12px">Epic ${esc(s.epic.id)} · ${esc(s.epic.title || '')}</div>` : ''}</td>
+      <td>${pipe(s.stages)}</td><td>${nextAction(s)}</td><td>${s.gaps || '—'}</td><td>${s.cases || '—'}</td><td>${s.created || '—'}</td>
+      <td>${s.lastRun ? countsBar(s.lastRun) : '<span class="muted">—</span>'}</td><td class="mono">${money(s.cost)}</td></tr>`).join('')}</tbody></table>`;
+}
+
+// ── Overview ───────────────────────────────────────────────────────────────
+function renderOverview() {
+  const st = OV.stories.filter((s) => !s.suiteOnly);
+  const waiting = OV.stories.filter((s) => Object.values(s.stages).includes('waiting'));
+  const runs = OV.runs.slice(0, 10);
+  const pf = runs.reduce((a, r) => { const s = r.summary || {}; a.p += (s.passed || 0) + (s.flaky || 0); a.t += (s.passed || 0) + (s.flaky || 0) + (s.failed || 0); a.d += r.defects.length; return a; }, { p: 0, t: 0, d: 0 });
+  const spend = OV.stories.reduce((a, s) => a + s.cost, 0);
+  const setupBad = !OV.setup.initialized || !OV.setup.jira.configured || !OV.setup.jira.token || !OV.setup.playwright;
+  $app.innerHTML = `
+    <h1>Overview</h1><p class="sub">${esc(OV.setup.projectName)} · <span class="mono">${esc(OV.setup.projectRoot)}</span></p>
+    ${setupBad ? `<div class="banner warn">Setup is incomplete — <a href="#/setup">finish setup</a> before running stories.</div>` : ''}
+    <div class="grid kpis">
+      <div class="card kpi"><div class="v">${st.length}</div><div class="l">Stories tracked</div></div>
+      <div class="card kpi"><div class="v" style="color:var(--wait)">${waiting.length}</div><div class="l">Waiting for you</div></div>
+      <div class="card kpi"><div class="v">${st.reduce((a, s) => a + s.created, 0)}</div><div class="l">Cases on Jira</div></div>
+      <div class="card kpi"><div class="v">${OV.runs.length}</div><div class="l">Test runs</div></div>
+      <div class="card kpi"><div class="v">${pf.t ? Math.round((pf.p / pf.t) * 100) + '%' : '—'}</div><div class="l">Pass rate · last 10</div></div>
+      <div class="card kpi"><div class="v">${pf.d}</div><div class="l">Defects · last 10</div></div>
+      <div class="card kpi"><div class="v">${money(spend)}</div><div class="l">Claude spend</div></div>
+    </div>
+    ${waiting.length ? `<div class="card" style="margin-bottom:14px"><h2>Waiting for you</h2>${waiting.map((s) => {
+      const stg = OV.stages.find((x) => s.stages[x] === 'waiting');
+      const what = { answers: 'Answer the gap questions', select: 'Pick test cases and validate', create: 'Approve the Jira write plan' }[stg] || OV.labels[stg];
+      return `<div class="row spread" style="padding:8px 0;border-bottom:1px solid var(--line)"><div><b class="mono">${esc(s.key)}</b> ${esc(s.title || '')}<div class="muted">${esc(what)}</div></div><a class="btn primary small" href="#/story/${encodeURIComponent(s.key)}">Open</a></div>`;
+    }).join('')}</div>` : ''}
+    <div class="card" style="margin-bottom:14px"><div class="row spread"><h2>Stories</h2><a class="btn small" href="#/stories">+ Add story</a></div>${storiesTable(OV.stories)}</div>
+    <div class="card"><div class="row spread"><h2>Recent test runs</h2><a href="#/runs">All runs →</a></div>${runsTable(runs)}</div>`;
+}
+
+// ── Stories (add from Jira) ────────────────────────────────────────────────
+let searchResults = null;
+function renderStories() {
+  $app.innerHTML = `
+    <h1>Stories</h1><p class="sub">Pick a Jira story to take through gap review, test design, Jira and execution.</p>
+    <div class="card" style="margin-bottom:14px">
+      <h2>Add a story</h2>
+      <form class="row" id="searchForm"><input type="text" id="q" placeholder="Search your Jira project, or type a key like PROJ-123" style="flex:1;min-width:260px">
+        <button class="btn primary">Search Jira</button></form>
+      <div id="results" style="margin-top:12px">${searchResults ? resultsHtml(searchResults) : `<p class="muted" style="margin:0">${OV.setup.jira.configured ? `Searching project <b>${esc(OV.setup.jira.project)}</b> on ${esc(OV.setup.jira.site)}.` : 'Jira is not configured yet — see <a href="#/setup">Setup</a>.'}</p>`}</div>
+    </div>
+    <div class="card">${storiesTable(OV.stories)}</div>`;
+  document.getElementById('searchForm').onsubmit = async (e) => {
+    e.preventDefault();
+    const q = document.getElementById('q').value.trim();
+    document.getElementById('results').innerHTML = '<p class="muted">Searching…</p>';
+    try { searchResults = (await api(`/api/jira/search?q=${encodeURIComponent(q)}`)).issues; }
+    catch (err) { document.getElementById('results').innerHTML = `<div class="banner bad">${esc(err.message)}</div>`; return; }
+    document.getElementById('results').innerHTML = resultsHtml(searchResults);
+  };
+}
+function resultsHtml(list) {
+  if (!list.length) return '<p class="muted">No stories found.</p>';
+  return `<table><tbody>${list.map((i) => `<tr><td class="mono"><b>${esc(i.key)}</b></td><td>${esc(i.title)}${i.epic ? `<div class="muted" style="font-size:12px">Epic ${esc(i.epic.id)} ${esc(i.epic.title || '')}</div>` : ''}</td><td><span class="pill">${esc(i.state || '')}</span></td>
+    <td style="text-align:right">${i.tracked ? `<a class="btn small" href="#/story/${encodeURIComponent(i.key)}">Open</a>` : `<button class="btn primary small" onclick="addStory('${esc(i.key)}')">Add & read</button>`}</td></tr>`).join('')}</tbody></table>`;
+}
+async function addStory(key) {
+  const r = await act(() => api('/api/stories', { method: 'POST', body: { key } }), `${key} added — reading it from Jira`);
+  if (r) { searchResults = null; location.hash = `#/story/${encodeURIComponent(r.key)}`; }
+}
+
+// ── Story pipeline ─────────────────────────────────────────────────────────
+function currentStage(s) {
+  if (s.running) return s.running;
+  for (const st of OV.stages) if (s.stages[st].status === 'waiting' || s.stages[st].status === 'failed') return st;
+  const firstPending = OV.stages.find((st) => s.stages[st].status === 'pending');
+  const idx = firstPending ? OV.stages.indexOf(firstPending) : OV.stages.length - 1;
+  // Show the last finished stage when the next one has not started, so its result is visible.
+  return OV.stages[Math.max(0, firstPending ? idx - (idx > 0 ? 1 : 0) : idx)];
+}
+function renderStory() {
+  const s = STORY;
+  if (s.suiteOnly) selStage = 'run';
+  const stage = selStage || currentStage(s);
+  $app.innerHTML = `
+    <div class="row spread"><div><h1><span class="mono">${esc(s.key)}</span> ${esc(s.title || '')}</h1>
+      <p class="sub" style="margin:0">${s.epic ? `Epic <b>${esc(s.epic.id)}</b> ${esc(s.epic.title || '')} · ` : ''}${s.state ? `${esc(s.state)} · ` : ''}${s.url ? `<a href="${esc(s.url)}" target="_blank" rel="noreferrer">Open in Jira ↗</a>` : ''}</p></div>
+      ${s.running ? `<button class="btn danger" onclick="act(()=>api('/api/stories/${encodeURIComponent(s.key)}/cancel',{method:'POST'}),'Cancelling…')">Stop ${esc(OV.labels[s.running])}</button>` : ''}</div>
+    ${s.suiteOnly ? '' : `<div class="stepper">${OV.stages.map((st, i) => `<button class="step ${s.stages[st].status} ${st === stage ? 'sel' : ''}" onclick="selStage='${st}';render()"><div class="n">${i + 1} · ${esc(STATUS_TXT[s.stages[st].status])}</div><div class="t">${esc(OV.labels[st])}</div></button>`).join('')}</div>`}
+    <div class="stage-body"><div>${stageError(s.stages[stage])}${stagePanel(stage, s)}</div>
+      <div><div class="row spread" style="margin-bottom:6px"><b>Activity · ${esc(OV.labels[stage])}</b><span class="muted" style="font-size:12px">${s.stages[stage].costUsd ? money(s.stages[stage].costUsd) : ''}</span></div><div class="log" id="log"></div></div></div>`;
+  const lg = document.getElementById('log');
+  const lines = s.logs[stage] || [];
+  lg.innerHTML = lines.length ? '' : '<span class="muted">Nothing yet.</span>';
+  lines.forEach(appendLog);
+  wireStage(stage, s);
+}
+function appendLog(line) {
+  const lg = document.getElementById('log'); if (!lg) return;
+  if (lg.firstChild && lg.firstChild.classList && lg.firstChild.classList.contains('muted')) lg.innerHTML = '';
+  const d = document.createElement('div'); d.className = `ln${/✖|⚠/.test(line) ? ' err' : /✔/.test(line) ? ' ok' : ''}`; d.textContent = line;
+  const atEnd = lg.scrollTop + lg.clientHeight >= lg.scrollHeight - 30;
+  lg.appendChild(d); if (atEnd) lg.scrollTop = lg.scrollHeight;
+}
+function stageError(st) { return st && st.status === 'failed' && st.error ? `<div class="banner bad"><b>This stage failed.</b> ${esc(st.error)}</div>` : ''; }
+const runBtn = (label, path, primary = true, extra = '') => `<button class="btn ${primary ? 'primary' : ''}" ${STORY.running ? 'disabled' : ''} onclick="runStage('${path}')"${extra}>${esc(label)}</button>`;
+async function runStage(path, body) { selStage = null; await act(() => api(`/api/stories/${encodeURIComponent(STORY.key)}/${path}`, { method: 'POST', body: body || {} }), 'Started'); }
+const costNote = () => `<span class="muted" style="font-size:12px">Runs Claude in the background · model <b>${esc(OV.settings.model || 'default')}</b> · up to ${money(OV.settings.maxBudgetUsd)}</span>`;
+
+function stagePanel(stage, s) {
+  const st = s.stages[stage];
+  switch (stage) {
+    case 'context': {
+      const c = s.context;
+      if (!c) return `<div class="card"><h2>Read the story from Jira</h2><p class="muted">Reads the story, its parent epic, linked issues and sub-tasks. Read-only, no Claude cost.</p>${runBtn(st.status === 'running' ? 'Reading…' : 'Read from Jira', 'context')}</div>`;
+      return `<div class="card"><div class="row spread"><h2>Story</h2>${runBtn('Re-read from Jira', 'context', false)}</div>
+        ${c.story.acceptanceCriteria ? `<b>Acceptance criteria</b><div class="prose" style="margin:6px 0 12px">${esc(c.story.acceptanceCriteria)}</div>` : ''}
+        <b>Description</b><div class="prose" style="margin:6px 0 12px">${esc(c.story.description || '—')}</div>
+        ${c.story.links.length ? `<b>Links</b><ul>${c.story.links.map((l) => `<li><a href="${esc(l)}" target="_blank" rel="noreferrer">${esc(l)}</a></li>`).join('')}</ul>` : ''}
+        ${c.story.attachments.length ? `<p><b>Attachments:</b> ${c.story.attachments.map((a) => esc(a.filename)).join(', ')}</p>` : ''}
+        ${c.note ? `<p class="muted">${esc(c.note)}</p>` : ''}</div>
+        <div class="split" style="margin-top:14px">
+          <div class="card"><h2>Epic</h2>${c.epic ? `<b class="mono">${esc(c.epic.id)}</b> ${esc(c.epic.title || '')}<div class="prose" style="margin-top:8px">${esc(c.epic.description || '—')}</div>` : '<p class="muted">No parent epic.</p>'}</div>
+          <div class="card"><h2>Linked issues & sub-tasks</h2>${[...c.linkedIssues.map((l) => `<div><span class="muted">${esc(l.relation)}</span> <b class="mono">${esc(l.id)}</b> ${esc(l.title)} <span class="pill">${esc(l.state || '')}</span></div>`), ...c.subtasks.map((t) => `<div><span class="muted">sub-task</span> <b class="mono">${esc(t.id)}</b> ${esc(t.title)} <span class="pill">${esc(t.state || '')}</span></div>`)].join('') || '<p class="muted">None.</p>'}</div>
+        </div>
+        <div class="card" style="margin-top:14px"><div class="row spread"><div><b>Next: gap review</b><div>${costNote()}</div></div>${runBtn(s.stages.gaps.status === 'done' ? 'Run gap review again' : 'Run gap review', 'gaps')}</div></div>`;
+    }
+    case 'gaps': {
+      const g = s.gaps;
+      if (!g) return `<div class="card"><h2>Gap review</h2><p class="muted">Claude compares the story with its epic, linked issues and your conventions, and lists every gap with one question each.</p><div class="row">${runBtn(st.status === 'running' ? 'Reviewing…' : 'Run gap review', 'gaps')}${costNote()}</div></div>`;
+      return `<div class="card"><div class="row spread"><h2>Gap review</h2>${runBtn('Run again', 'gaps', false)}</div><p>${esc(g.summary)}</p>
+        <b>Acceptance criteria</b><ol>${g.acceptanceCriteria.map((a) => `<li>${esc(a)}</li>`).join('')}</ol>
+        <table><thead><tr><th>Gap</th><th>Risk</th><th>What is missing</th><th>Question</th></tr></thead><tbody>${g.gaps.map((x) => `<tr><td class="mono"><b>${esc(x.id)}</b><div class="muted">${esc(x.category)}</div></td><td><span class="pill ${esc(x.risk)}">${esc(x.risk)}</span></td><td>${esc(x.missing)}</td><td>${esc(x.question)}</td></tr>`).join('')}</tbody></table>
+        <div class="row" style="margin-top:12px"><button class="btn primary" onclick="selStage='answers';render()">Answer the questions →</button></div></div>`;
+    }
+    case 'answers': {
+      const g = s.gaps;
+      if (!g) return '<div class="card"><p class="muted">Run the gap review first.</p></div>';
+      const prev = Object.fromEntries((s.answers || []).map((a) => [a.id, a]));
+      return `<div class="card"><h2>Answer the questions</h2><p class="muted">Answer what you can. A skipped question stays an <b>open gap</b>: no test case will assume an answer for it.</p>
+        <form id="ansForm">${g.gaps.map((x) => {
+          // Unsaved choices (draft) win over the saved answers, so a live re-render never loses them.
+          let d = draft.answers[x.id];
+          if (!d) {
+            const p = prev[x.id] || {};
+            const v = p.skipped ? '' : p.answer || '';
+            d = !v ? { sel: '__skip', other: '' } : x.options.includes(v) ? { sel: v, other: '' } : { sel: '__other', other: v };
+          }
+          return `<div class="gap"><div class="row"><b class="mono">${esc(x.id)}</b><span class="pill ${esc(x.risk)}">${esc(x.risk)}</span><span class="muted">${esc(x.category)}</span></div>
+            <div class="q">${esc(x.question)}</div><div class="muted" style="margin-bottom:6px">${esc(x.missing)}</div>
+            <div class="opts">${x.options.map((o) => `<label><input type="radio" name="${esc(x.id)}" value="${esc(o)}" ${d.sel === o ? 'checked' : ''}> ${esc(o)}</label>`).join('')}
+            <label><input type="radio" name="${esc(x.id)}" value="__other" ${d.sel === '__other' ? 'checked' : ''}> Other: <input type="text" data-other="${esc(x.id)}" value="${esc(d.other)}" style="flex:1"></label>
+            <label><input type="radio" name="${esc(x.id)}" value="__skip" ${d.sel === '__skip' ? 'checked' : ''}> Skip — leave it open</label></div></div>`;
+        }).join('')}
+        <div class="row"><button class="btn primary" type="submit">Save answers</button></div></form></div>
+        ${s.stages.answers.status === 'done' ? `<div class="card" style="margin-top:14px"><div class="row spread"><div><b>Next: draft test cases</b><div>${costNote()}</div></div>${runBtn(s.stages.cases.status === 'done' ? 'Draft again' : 'Draft test cases', 'cases')}</div></div>` : ''}`;
+    }
+    case 'cases':
+    case 'select': return casesPanel(s, stage);
+    case 'create': return createPanel(s);
+    case 'spec': {
+      const sp = s.stages.spec;
+      return `<div class="card"><h2>Generate the runnable spec</h2><p class="muted">Writes <span class="mono">test/${esc(s.key)}/${esc(s.key)}.md</span> from the picked cases, with your answers and the Jira keys.</p>
+        <div class="formgrid"><label class="f">Target URL<span>the page under test (blank = environment portalUrl)</span><input type="url" id="specTarget" value="${esc(draft.spec ? draft.spec.target : OV.settings.targetUrl || '')}"></label>
+        <label class="f">Environment<span>environments/&lt;name&gt;.json</span><select id="specEnv"><option value="">default (${esc(OV.setup.defaultEnvironment || 'none')})</option>${OV.setup.environments.map((e) => `<option ${(draft.spec ? draft.spec.environment : OV.settings.environment) === e ? 'selected' : ''}>${esc(e)}</option>`).join('')}</select></label></div>
+        <div class="row" style="margin-top:12px"><button class="btn primary" id="specBtn">${sp.status === 'done' ? 'Regenerate spec' : 'Generate spec'}</button></div>
+        ${sp.status === 'done' ? `<div class="banner ok" style="margin-top:12px">Wrote <a href="${fileUrl(sp.path)}" target="_blank">${esc(sp.path)}</a> · ${sp.scenarios} scenarios</div>` : ''}</div>`;
+    }
+    case 'run': {
+      const r = s.stages.run;
+      const suite = s.suiteOnly || (s.stages.spec.suite || '').replace(/\/$/, '');
+      return `<div class="card"><h2>Execute</h2><p class="muted">Claude runs <span class="mono">test/${esc(suite || '…')}</span> in a real browser with the test-execution skill, autonomously (no checkpoints), and writes the report, evidence and dashboard.</p>
+        <div class="row"><select id="runMode"><option value="parallel" ${OV.settings.runMode === 'parallel' ? 'selected' : ''}>Parallel — one browser per spec</option><option value="sequential" ${OV.settings.runMode === 'sequential' ? 'selected' : ''}>Sequential — one browser</option></select>
+        ${s.suiteOnly ? `<button class="btn primary" id="runBtn" ${s.running ? 'disabled' : ''}>Run again</button>` : `<button class="btn primary" id="runBtn" ${s.running || s.stages.spec.status !== 'done' ? 'disabled' : ''}>${r.status === 'done' ? 'Run again' : 'Run tests'}</button>`}${costNote()}</div>
+        ${r.status === 'done' && r.runDir ? `<div class="banner ok" style="margin-top:14px"><div class="row spread"><div><b>Run finished</b> · <span class="mono">${esc(r.runDir)}</span></div>${countsBar(r.summary)}</div>
+          <div class="row" style="margin-top:8px"><a class="btn small primary" target="_blank" href="${fileUrl(r.runDir + '/extent-report.html')}">Open report dashboard ↗</a><a class="btn small" target="_blank" href="${fileUrl(r.runDir + '/report.md')}">report.md</a><a class="btn small" href="#/runs">All runs</a></div></div>` : ''}</div>`;
+    }
+  }
+  return '';
+}
+
+function casesPanel(s, stage) {
+  const doc = s.cases;
+  if (!doc) return `<div class="card"><h2>Test cases</h2><p class="muted">Save your answers, then draft the cases.</p>${s.stages.answers.status === 'done' ? `<div class="row">${runBtn(s.stages.cases.status === 'running' ? 'Drafting…' : 'Draft test cases', 'cases')}${costNote()}</div>` : ''}</div>`;
+  if (!draft.pick) draft.pick = new Set(s.selection ? s.selection.ids : doc.cases.map((c) => c.id));
+  const plan = s.plan && !s.plan.documentOnly ? s.plan : null;
+  const blocked = plan && !plan.ok ? (plan.out.blocked || []) : [];
+  const opt = (reason) => (blocked.find((b) => b.reason === reason) || {}).options || null;
+  const typeOpts = opt('missing-artifact-type') || opt('artifact-type-not-found');
+  const linkOpts = opt('missing-link-type') || opt('link-type-not-found');
+  const sel = s.selection || {};
+  const j = draft.jira;
+  const val = (k) => (j[k] !== undefined ? j[k] : sel[k] || '');
+  const optionList = (opts, cur) => opts.map((o) => { const name = typeof o === 'string' ? o : o.name; return `<option ${cur === name ? 'selected' : ''} value="${esc(name)}">${esc(name)}${o.subtask ? ' (sub-task)' : ''}</option>`; }).join('');
+  return `<div class="card"><div class="row spread"><h2>${doc.cases.length} drafted test cases</h2><div class="row">${runBtn('Draft again', 'cases', false)}</div></div>
+    ${doc.uncovered && doc.uncovered.length ? `<div class="banner warn"><b>Not covered:</b> ${doc.uncovered.map(esc).join(' · ')}</div>` : ''}
+    <div class="row" style="margin-bottom:8px"><button class="btn small" onclick="pickAll(true)">Select all</button><button class="btn small" onclick="pickAll(false)">Select none</button><span class="muted">${draft.pick.size} picked</span></div>
+    ${doc.cases.map((c) => `<details class="case"><summary><input type="checkbox" ${draft.pick.has(c.id) ? 'checked' : ''} onclick="event.stopPropagation();togglePick(${c.id})">
+      <span class="mono muted">#${c.id}</span><span style="flex:1">${esc(c.title)}</span><span class="pill">${esc(c.kind)}</span><span class="pill ${esc(c.priority)}">${esc(c.priority)}</span>${c.covers.map((x) => `<span class="chip">${esc(x)}</span>`).join('')}</summary>
+      <div class="body"><ol>${c.steps.map((x) => `<li>${esc(x.text)}${x.type === 'validate' ? ` <span class="exp">→ ${esc(x.expected)}</span>` : ''}</li>`).join('')}</ol>
+      <button class="btn small" onclick="editCase(${c.id})">Edit steps</button></div></details>`).join('')}
+  </div>
+  <div class="card" style="margin-top:14px"><h2>Create on Jira</h2>
+    <p class="muted">Jira has no native Test Case type, so pick which issue type to create and how to link each one to ${esc(s.key)}. Validating is a dry run: nothing is written.</p>
+    <div class="formgrid">
+      <label class="f">Issue type${typeOpts ? '' : '<span>e.g. Task, Test, Sub-task</span>'}${typeOpts ? `<select id="jType"><option value="">— choose —</option>${optionList(typeOpts, val('artifactType'))}</select>` : `<input type="text" id="jType" value="${esc(val('artifactType'))}">`}</label>
+      <label class="f">Link type${linkOpts ? '' : '<span>e.g. Relates (sub-tasks need none)</span>'}${linkOpts ? `<select id="jLink"><option value="">— choose —</option>${optionList(linkOpts, val('linkType'))}</select>` : `<input type="text" id="jLink" value="${esc(val('linkType'))}">`}</label>
+      <label class="f">Assignee email<span>optional if set in config</span><input type="text" id="jAssignee" value="${esc(val('assignee'))}"></label>
+    </div>
+    ${blocked.length ? `<div class="banner warn" style="margin-top:12px"><b>The dry run needs your input:</b><ul style="margin:6px 0 0">${blocked.map((b) => `<li>${esc(blockedText(b))}</li>`).join('')}</ul></div>` : ''}
+    <div class="row" style="margin-top:12px"><button class="btn primary" id="valBtn" ${STORY.running ? 'disabled' : ''}>Validate ${draft.pick.size} cases (dry run)</button><button class="btn" id="docBtn">Document only — skip Jira</button></div>
+    ${plan && plan.ok ? `<div class="banner info" style="margin-top:12px">Plan ready — review and approve it in <a href="#" onclick="selStage='create';render();return false">Create on Jira</a>.</div>` : ''}
+    ${s.plan && s.plan.documentOnly ? `<div class="banner info" style="margin-top:12px">Document only: nothing will be written to Jira. Continue to <a href="#" onclick="selStage='spec';render();return false">Spec</a>.</div>` : ''}
+  </div>`;
+}
+const BLOCKED_TEXT = {
+  'missing-artifact-type': 'Choose the Jira issue type to create for each test case (Jira has no built-in Test Case type).',
+  'artifact-type-not-found': 'That issue type does not exist in this Jira project — choose one from the list.',
+  'missing-link-type': 'Choose how each test case links to the story (Relates is the usual choice).',
+  'link-type-not-found': 'That link type does not exist on this Jira site — choose one from the list.',
+  'missing-assignee': 'Enter the assignee\'s email, or set jira.assignee in config/project.json.',
+  'assignee-resolution-failed': 'The assignee email could not be found on Jira — check it.',
+  'duplicate-title': 'A Jira issue with the same title already exists',
+  'duplicate-title-in-spec': 'Two picked cases have the same title — edit one of them.',
+  'bad-steps': 'A case has a check step without an expected result — edit its steps.',
+};
+function blockedText(b) {
+  const base = BLOCKED_TEXT[b.reason];
+  if (!base) return b.message || b.reason;
+  if (b.reason === 'duplicate-title') return `${base}: "${b.title}" (${(b.ids || []).join(', ')}). Unpick it or rename it.`;
+  if (b.reason === 'bad-steps') return `${base} (${b.title})`;
+  return base;
+}
+function togglePick(id) { draft.pick.has(id) ? draft.pick.delete(id) : draft.pick.add(id); render(); }
+function pickAll(on) { draft.pick = new Set(on ? STORY.cases.cases.map((c) => c.id) : []); render(); }
+function readJira() { draft.jira = { artifactType: document.getElementById('jType').value.trim(), linkType: document.getElementById('jLink').value.trim(), assignee: document.getElementById('jAssignee').value.trim() }; return draft.jira; }
+async function editCase(id) {
+  const c = STORY.cases.cases.find((x) => x.id === id);
+  const text = c.steps.map((x) => (x.type === 'validate' ? `CHECK: ${x.text} => ${x.expected}` : `DO: ${x.text}`)).join('\n');
+  const next = prompt(`Edit steps of #${id} — one per line.\n"DO: …" for an action, "CHECK: … => expected" for a check.`, text);
+  if (next == null) return;
+  const steps = next.split('\n').map((l) => l.trim()).filter(Boolean).map((l) => {
+    const m = /^CHECK:\s*(.*?)\s*=>\s*(.*)$/i.exec(l);
+    return m ? { type: 'validate', text: m[1], expected: m[2] } : { type: 'action', text: l.replace(/^DO:\s*/i, '') };
+  });
+  await act(() => api(`/api/stories/${encodeURIComponent(STORY.key)}/cases/${id}`, { method: 'PUT', body: { steps } }), `Case #${id} updated`);
+}
+
+function createPanel(s) {
+  const plan = s.plan;
+  const cr = s.created;
+  if (s.stages.create.status === 'skipped') return '<div class="card"><h2>Create on Jira</h2><p>Skipped — document only. Nothing was written to Jira.</p><button class="btn primary" onclick="selStage=\'spec\';render()">Continue to Spec →</button></div>';
+  if (cr && cr.ledger) {
+    const made = (cr.created || {}).testCases || [];
+    return `<div class="card"><h2>Created on Jira</h2>${cr.ok ? `<div class="banner ok">${made.length} test cases created and linked to ${esc(s.key)}.</div>` : `<div class="banner bad">Not everything was written. ${esc((cr.error || {}).message || '')}</div>`}
+      <table><thead><tr><th>Write</th><th>Status</th><th>Result</th></tr></thead><tbody>${cr.ledger.map((l) => `<tr><td>${esc(l.describe || l.step)}</td><td><span class="pill ${l.status === 'done' ? 'done' : 'failed'}">${esc(l.status)}</span></td><td class="mono">${l.url ? `<a href="${esc(l.url)}" target="_blank" rel="noreferrer">${esc(l.id)}</a>` : esc(l.id || l.reason || '')}</td></tr>`).join('')}</tbody></table>
+      ${made.length ? `<p>${made.map((m) => `<a href="${esc(m.url)}" target="_blank" rel="noreferrer" class="mono">${esc(m.id)}</a>`).join(' · ')}</p>` : ''}
+      <button class="btn primary" onclick="selStage='spec';render()">Continue to Spec →</button></div>`;
+  }
+  if (!plan || !plan.ok || plan.documentOnly) return '<div class="card"><p class="muted">Pick the cases and validate them first.</p></div>';
+  const writes = plan.out.plan || [];
+  const v = plan.out.validation || {};
+  return `<div class="card"><h2>Approve the Jira write plan</h2>
+    <div class="banner info"><b>Nothing has been written yet.</b> Approving runs exactly these ${writes.length} writes on ${esc(OV.setup.jira.site || 'Jira')}.</div>
+    ${v.assignee ? `<p>Assignee: <b>${esc(typeof v.assignee === 'string' ? v.assignee : v.assignee.email || '')}</b></p>` : ''}
+    <table><thead><tr><th>#</th><th>Action</th><th>Test case</th></tr></thead><tbody>${writes.map((w, i) => {
+      const sel = s.selection || {};
+      const what = w.step === 'create-artifact' ? `Create a <b>${esc(sel.artifactType || 'issue')}</b>` : w.step === 'link-artifact' ? `Link it to <b>${esc(s.key)}</b> (${esc(sel.linkType || 'link')})` : esc(w.step);
+      return `<tr><td>${i + 1}</td><td>${what}<div class="mono muted" style="font-size:11px">${esc(w.describe)}</div></td><td>${esc((w.title || '').split('||').pop().trim())}</td></tr>`;
+    }).join('')}</tbody></table>
+    <div class="row" style="margin-top:14px"><button class="btn primary" id="approveBtn" ${s.running ? 'disabled' : ''}>Approve and create on Jira</button><button class="btn" onclick="selStage='select';render()">Change the pick</button></div></div>`;
+}
+
+function wireStage(stage, s) {
+  const form = document.getElementById('ansForm');
+  if (form) {
+    const remember = (id) => {
+      const r = form.querySelector(`input[name="${CSS.escape(id)}"]:checked`);
+      const other = form.querySelector(`[data-other="${CSS.escape(id)}"]`).value;
+      draft.answers[id] = { sel: r ? r.value : '__skip', other };
+    };
+    form.addEventListener('change', (e) => { if (e.target.name) remember(e.target.name); });
+    form.addEventListener('input', (e) => {
+      const id = e.target.dataset.other;
+      if (!id) return;
+      form.querySelector(`input[name="${CSS.escape(id)}"][value="__other"]`).checked = true;
+      remember(id);
+    });
+    form.onsubmit = async (e) => {
+      e.preventDefault();
+      const answers = s.gaps.gaps.map((g) => {
+        const r = form.querySelector(`input[name="${CSS.escape(g.id)}"]:checked`);
+        if (!r || r.value === '__skip') return { id: g.id, answer: '', skipped: true };
+        if (r.value === '__other') return { id: g.id, answer: form.querySelector(`[data-other="${CSS.escape(g.id)}"]`).value };
+        return { id: g.id, answer: r.value };
+      });
+      draft.answers = {};
+      const ok = await act(() => api(`/api/stories/${encodeURIComponent(s.key)}/answers`, { method: 'POST', body: { answers } }), 'Answers saved');
+      if (ok) { selStage = 'answers'; render(); }
+    };
+  }
+  ['jType', 'jLink', 'jAssignee'].forEach((id) => { const el = document.getElementById(id); if (el) { el.oninput = readJira; el.onchange = readJira; } });
+  ['specTarget', 'specEnv'].forEach((id) => { const el = document.getElementById(id); if (el) el.oninput = el.onchange = () => { draft.spec = { target: document.getElementById('specTarget').value, environment: document.getElementById('specEnv').value }; }; });
+  const val = document.getElementById('valBtn');
+  if (val) val.onclick = async () => {
+    const j = readJira();
+    const r = await act(() => api(`/api/stories/${encodeURIComponent(s.key)}/validate`, { method: 'POST', body: { selected: [...draft.pick], ...j } }));
+    if (r && r.ok) { selStage = 'create'; render(); toast('Dry run passed — review the plan'); } else if (r) toast('The dry run needs your input', true);
+  };
+  const doc = document.getElementById('docBtn');
+  if (doc) doc.onclick = async () => {
+    const r = await act(() => api(`/api/stories/${encodeURIComponent(s.key)}/validate`, { method: 'POST', body: { selected: [...draft.pick], documentOnly: true } }), 'Document only — no Jira writes');
+    if (r) { selStage = 'spec'; render(); }
+  };
+  const ap = document.getElementById('approveBtn');
+  if (ap) ap.onclick = async () => {
+    const n = (s.plan.out.plan || []).length;
+    if (!confirm(`Create on Jira now?\n\nThis runs ${n} writes on ${OV.setup.jira.site || 'Jira'} and cannot be undone from here.`)) return;
+    await act(() => api(`/api/stories/${encodeURIComponent(s.key)}/create`, { method: 'POST', body: { approve: true, planHash: s.plan.hash } }), 'Created on Jira');
+  };
+  const sb = document.getElementById('specBtn');
+  if (sb) sb.onclick = async () => {
+    const body = { target: document.getElementById('specTarget').value, environment: document.getElementById('specEnv').value, force: s.stages.spec.status === 'done' };
+    const r = await act(() => api(`/api/stories/${encodeURIComponent(s.key)}/spec`, { method: 'POST', body }), 'Spec written');
+    if (r) { selStage = 'run'; render(); }
+  };
+  const rb = document.getElementById('runBtn');
+  if (rb) rb.onclick = async () => {
+    const mode = document.getElementById('runMode').value;
+    if (s.suiteOnly) await act(() => api('/api/suites/run', { method: 'POST', body: { suite: s.suiteOnly, mode } }), 'Run started');
+    else await runStage('run', { mode });
+  };
+}
+
+// ── Runs ───────────────────────────────────────────────────────────────────
+function runsTable(runs) {
+  if (!runs.length) return '<div class="empty">No test runs yet.</div>';
+  return `<table><thead><tr><th>Run</th><th>When</th><th>Env</th><th>Result</th><th>Defects</th><th></th></tr></thead><tbody>${runs.map((r) => `
+    <tr><td><b>${esc(r.title)}</b><div class="mono muted">${esc(r.id)}</div></td><td>${esc(fmtDate(r.startedAt))}${r.durationMs ? `<div class="muted">${Math.round(r.durationMs / 1000)} s</div>` : ''}</td><td>${esc(r.environment || '—')}</td>
+    <td>${countsBar(r.summary)}</td><td>${r.defects.length ? r.defects.map((d) => `<div><span class="pill ${d.severity === 'Critical' || d.severity === 'High' ? 'failed' : d.severity === 'Medium' ? 'warn' : ''}">${esc(d.severity)}</span> ${esc(d.title)}</div>`).join('') : '<span class="muted">none</span>'}</td>
+    <td style="text-align:right;white-space:nowrap">${r.report ? `<a class="btn small primary" target="_blank" href="${fileUrl(r.report)}">Dashboard ↗</a>` : ''} ${r.markdown ? `<a class="btn small" target="_blank" href="${fileUrl(r.markdown)}">Report</a>` : ''}</td></tr>`).join('')}</tbody></table>`;
+}
+function renderRuns() {
+  const all = OV.runs;
+  const by = all.reduce((a, r) => { const s = r.summary || {}; a.p += s.passed || 0; a.f += s.failed || 0; a.b += s.blocked || 0; a.d += r.defects.length; return a; }, { p: 0, f: 0, b: 0, d: 0 });
+  $app.innerHTML = `<h1>Test runs</h1><p class="sub">Every run in <span class="mono">executions/</span>, from its run-summary.json.</p>
+    <div class="grid kpis"><div class="card kpi"><div class="v">${all.length}</div><div class="l">Runs</div></div><div class="card kpi"><div class="v" style="color:var(--ok)">${by.p}</div><div class="l">Scenarios passed</div></div>
+    <div class="card kpi"><div class="v" style="color:var(--bad)">${by.f}</div><div class="l">Failed</div></div><div class="card kpi"><div class="v" style="color:var(--warn)">${by.b}</div><div class="l">Blocked</div></div><div class="card kpi"><div class="v">${by.d}</div><div class="l">Defects</div></div></div>
+    <div class="card">${runsTable(all)}</div>`;
+}
+
+// ── Suites ─────────────────────────────────────────────────────────────────
+function renderSuites() {
+  $app.innerHTML = `<h1>Suites</h1><p class="sub">Run any folder under <span class="mono">test/</span> — Claude executes it in the background.</p>
+    <div class="card">${OV.suites.length ? `<table><thead><tr><th>Suite</th><th>Specs</th><th></th></tr></thead><tbody>${OV.suites.map((s) => `<tr><td class="mono"><b>test/${esc(s.name)}</b></td><td>${s.specs.map((f) => `<a target="_blank" href="${fileUrl(`test/${s.name}/${f}`)}">${esc(f)}</a>`).join('<br>')}</td>
+      <td style="text-align:right"><select data-mode="${esc(s.name)}"><option value="parallel">Parallel</option><option value="sequential">Sequential</option></select> <button class="btn primary small" data-suite="${esc(s.name)}">Run</button></td></tr>`).join('')}</tbody></table>` : '<div class="empty">No suites with specs in test/.</div>'}</div>`;
+  document.querySelectorAll('[data-suite]').forEach((b) => { b.onclick = async () => {
+    const suite = b.dataset.suite; const mode = document.querySelector(`[data-mode="${CSS.escape(suite)}"]`).value;
+    const r = await act(() => api('/api/suites/run', { method: 'POST', body: { suite, mode } }), `Running ${suite}`);
+    if (r) location.hash = `#/story/${encodeURIComponent(r.key)}`;
+  }; });
+}
+
+// ── Setup ──────────────────────────────────────────────────────────────────
+function renderSetup() {
+  const s = OV.setup; const st = OV.settings;
+  const ck = (ok, title, fix) => `<div class="check"><div class="i">${ok ? '✅' : '⚠️'}</div><div><b>${title}</b>${ok ? '' : `<div class="muted">${fix}</div>`}</div></div>`;
+  const cl = s.claude;
+  $app.innerHTML = `<h1>Setup</h1><p class="sub">What the hub needs, and how background runs behave.</p>
+    <div class="split"><div class="card"><h2>Checklist</h2>
+      ${ck(s.initialized, 'Project initialised', 'Run <span class="mono">/qa-pilot:init-test</span> in Claude Code once in this folder.')}
+      ${ck(s.jira.configured, `Jira site and project${s.jira.configured ? ` — ${esc(s.jira.project)} on ${esc(s.jira.site)}` : ''}`, 'Add a <span class="mono">jira</span> block (site, project) to config/project.json — the init-test wizard writes it.')}
+      ${ck(s.jira.email && s.jira.token, 'Jira credentials in .env', 'Add JIRA_EMAIL and JIRA_API_TOKEN to <span class="mono">.env</span> yourself. The hub only checks they exist; it never reads them out.')}
+      ${ck(s.playwright, 'Browser driver installed', 'Run <span class="mono">npm install -D @playwright/cli && npx playwright-cli install-browser chromium</span>.')}
+      ${ck(s.conventions, 'Test conventions (optional)', 'Add <span class="mono">.agentex/test-template.md</span> for persona, feature names and setup steps.')}
+      ${ck(s.permissions, 'Claude Code permissions (recommended)', 'Copy the permissions block from the plugin\'s settings.example.json into <span class="mono">.claude/settings.json</span>.')}
+      <div class="check"><div class="i">${cl ? (cl.ok ? '✅' : '❌') : '❔'}</div><div style="flex:1"><b>Claude connection</b>
+        <div class="muted">${cl ? (cl.ok ? `Working · checked ${esc(fmtDate(cl.checkedAt))}` : esc(cl.error)) : 'Background stages use your own Claude Code login. Check it once.'}</div>
+        ${cl && !cl.ok ? '<div class="muted">Fix: in a terminal run <span class="mono">claude</span>, then <span class="mono">/login</span> with your Claude subscription, or add API credits.</div>' : ''}</div>
+        <button class="btn small" id="ckBtn">Check (~$0.01)</button></div>
+    </div>
+    <div class="card"><h2>Background runs</h2><form id="setForm" class="grid">
+      <label class="f">Model<span>for gap review, case drafting and test runs</span><select name="model">${['sonnet', 'opus', 'haiku', ''].map((m) => `<option value="${m}" ${st.model === m ? 'selected' : ''}>${m || 'your default'}</option>`).join('')}</select></label>
+      <label class="f">Budget per stage (USD)<span>a stage stops when it reaches this</span><input type="number" step="0.5" min="0.5" max="100" name="maxBudgetUsd" value="${esc(st.maxBudgetUsd)}"></label>
+      <label class="f">Default target URL<input type="url" name="targetUrl" value="${esc(st.targetUrl)}" placeholder="https://your-app.example.com"></label>
+      <label class="f">Default environment<select name="environment"><option value="">project default (${esc(s.defaultEnvironment || 'none')})</option>${s.environments.map((e) => `<option ${st.environment === e ? 'selected' : ''}>${esc(e)}</option>`).join('')}</select></label>
+      <label class="f">Default run mode<select name="runMode"><option value="parallel" ${st.runMode === 'parallel' ? 'selected' : ''}>Parallel</option><option value="sequential" ${st.runMode === 'sequential' ? 'selected' : ''}>Sequential</option></select></label>
+      <div><button class="btn primary">Save settings</button></div></form></div></div>`;
+  document.getElementById('ckBtn').onclick = async (e) => { e.target.disabled = true; e.target.textContent = 'Checking…'; await act(() => api('/api/setup/check-claude', { method: 'POST' })); };
+  document.getElementById('setForm').onsubmit = async (e) => {
+    e.preventDefault(); const f = new FormData(e.target);
+    await act(() => api('/api/settings', { method: 'PUT', body: Object.fromEntries(f.entries()) }), 'Settings saved');
+  };
+}
+
+connect();
+route();
+</script>
+</body>
+</html>
