@@ -9,7 +9,7 @@
 //   - absolute path only; resolved and normalised;
 //   - never the filesystem root, the home folder itself, a system folder, or the
 //     plugin's own folder;
-//   - "create" makes the folder (its parent must already exist); "existing" requires it.
+//   - "create" makes the folder and any missing parents; "existing" requires it.
 
 const fs = require('node:fs');
 const os = require('node:os');
@@ -35,8 +35,10 @@ function checkFolder(p, { pluginRoot, home = os.homedir() } = {}) {
   for (const d of SYSTEM_DIRS) {
     const dl = d.toLowerCase();
     if (lower === dl || lower.startsWith(`${dl}${path.sep}`)) {
-      // macOS keeps /var/folders temp dirs under /private/var — allow tests' temp folders.
-      if (lower.startsWith(path.resolve(os.tmpdir()).toLowerCase())) break;
+      // Temp folders live under /var (macOS also spells them /private/var) — allowed.
+      const tmps = [path.resolve(os.tmpdir())];
+      try { tmps.push(fs.realpathSync(os.tmpdir())); } catch { /* ignore */ }
+      if (tmps.some((t) => lower.startsWith(t.toLowerCase()))) break;
       throw badPath(`${d} is a system folder — choose a folder of your own`);
     }
   }
@@ -66,8 +68,8 @@ function createRegistry({ env = process.env, pluginRoot } = {}) {
     add(folder, { create = false } = {}) {
       const abs = checkFolder(folder, { pluginRoot });
       if (create) {
-        if (!fs.existsSync(path.dirname(abs))) throw badPath(`the parent folder ${path.dirname(abs)} does not exist`);
-        fs.mkdirSync(abs, { recursive: true });
+        if (fs.existsSync(abs) && !fs.statSync(abs).isDirectory()) throw badPath(`${abs} is a file, not a folder`);
+        fs.mkdirSync(abs, { recursive: true }); // missing parent folders are created too
       } else if (!fs.existsSync(abs) || !fs.statSync(abs).isDirectory()) {
         throw badPath(`${abs} is not an existing folder`);
       }

@@ -47,11 +47,20 @@ function createHub({ projectRoot = null, port = 7380, token = crypto.randomBytes
   let claudeCheck = null;
   let claudeAuth = null;
   let startProject = null;
+  // The folder the hub was started from, when it is not a project yet: the Projects page
+  // offers to turn it into one (an empty folder made for QA is the usual case).
+  let launchDir = null;
 
   // Start inside a project folder → add it and open it.
   if (projectRoot && path.resolve(projectRoot) !== PLUGIN_ROOT
     && (fs.existsSync(path.join(projectRoot, 'config', 'project.json')) || fs.existsSync(path.join(projectRoot, 'test')))) {
     try { startProject = registry.add(projectRoot).id; } catch { /* not a valid project folder */ }
+  }
+  if (!startProject && projectRoot) {
+    try {
+      const { checkFolder } = require('./lib/registry.js');
+      launchDir = checkFolder(projectRoot, { pluginRoot: PLUGIN_ROOT, home: home || os.homedir() });
+    } catch { launchDir = null; /* home, root, system or plugin folder — never offered */ }
   }
 
   function ctx(pid) {
@@ -219,7 +228,11 @@ function createHub({ projectRoot = null, port = 7380, token = crypto.randomBytes
 
     // global
     if (seg[1] === 'projects' && !seg[2]) {
-      if (m === 'GET') return ok({ projects: registry.list().map(projectSummary), startProject, home: home || os.homedir(), platform: process.platform, globalTasks: tasks.all('global') });
+      if (m === 'GET') {
+        const list = registry.list();
+        const offer = launchDir && !list.some((p) => p.path === launchDir) ? { path: launchDir, empty: (() => { try { return fs.readdirSync(launchDir).filter((n) => !n.startsWith('.')).length === 0; } catch { return false; } })() } : null;
+        return ok({ projects: list.map(projectSummary), startProject, launchDir: offer, home: home || os.homedir(), platform: process.platform, globalTasks: tasks.all('global') });
+      }
       if (m === 'POST') { const p = registry.add(body.path, { create: body.create === true }); contexts.delete(p.id); return ok({ ...p, summary: projectSummary(p) }, 201); }
     }
     if (seg[1] === 'projects' && seg[2] && seg[3] === 'remove' && m === 'POST') { contexts.delete(seg[2]); return ok(registry.remove(seg[2])); }
