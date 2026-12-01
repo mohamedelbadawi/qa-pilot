@@ -119,6 +119,7 @@ label.f > span { order: 3; color: var(--muted); font-weight: 500; font-size: 12p
   <a href="#/runs" data-nav="runs" class="pnav">Test runs</a>
   <a href="#/suites" data-nav="suites" class="pnav">Suites</a>
   <a href="#/setup" data-nav="setup" class="pnav">Setup</a>
+  <a href="#" data-pw class="pnav" title="Playwright's dashboard: watch the live test browsers">Playwright dashboard ↗</a>
   <div class="foot"><span class="dot" id="liveDot"></span><span id="liveTxt">connecting…</span><div id="claudeLine" style="margin-top:6px"></div></div>
 </nav>
 <main id="app"><div class="empty">Loading…</div></main>
@@ -422,6 +423,7 @@ function stagePanel(stage, s) {
       return `<div class="card"><h2>Execute</h2><p class="muted">Claude runs <span class="mono">test/${esc(suite || '…')}</span> in a real browser with the test-execution skill, autonomously (no checkpoints), and writes the report, evidence and dashboard.</p>
         <div class="row"><select id="runMode"><option value="parallel" ${OV.settings.runMode === 'parallel' ? 'selected' : ''}>Parallel — one browser per spec</option><option value="sequential" ${OV.settings.runMode === 'sequential' ? 'selected' : ''}>Sequential — one browser</option></select>
         ${s.suiteOnly ? `<button class="btn primary" id="runBtn" ${s.running ? 'disabled' : ''}>Run again</button>` : `<button class="btn primary" id="runBtn" ${s.running || s.stages.spec.status !== 'done' ? 'disabled' : ''}>${r.status === 'done' ? 'Run again' : 'Run tests'}</button>`}${costNote()}</div>
+        <div class="row" style="margin-top:8px">${pwBtn('btn small')}<span class="muted" style="font-size:12px">Watch the test browsers live while the run is going.</span></div>
         ${r.status === 'done' && r.runDir ? `<div class="banner ok" style="margin-top:14px"><div class="row spread"><div><b>Run finished</b> · <span class="mono">${esc(r.runDir)}</span></div>${countsBar(r.summary)}</div>
           <div class="row" style="margin-top:8px"><a class="btn small primary" target="_blank" href="${fileUrl(r.runDir + '/extent-report.html')}">Open report dashboard ↗</a><a class="btn small" target="_blank" href="${fileUrl(r.runDir + '/report.md')}">report.md</a><a class="btn small" href="#/run/${encodeURIComponent(r.runDir.split('/').pop())}">Run page · file bugs</a></div></div>` : ''}</div>`;
     }
@@ -624,9 +626,10 @@ function renderRuns() {
 
 // ── Suites ─────────────────────────────────────────────────────────────────
 function renderSuites() {
-  $app.innerHTML = `<h1>Suites</h1><p class="sub">Run any folder under <span class="mono">test/</span> — Claude executes it in the background.</p>
+  $app.innerHTML = `<div class="row spread"><h1>Suites</h1><div class="row">${pwBtn()}<button class="btn" id="pwStop" title="Stop Playwright's dashboard process">Stop</button></div></div><p class="sub">Run any folder under <span class="mono">test/</span> — Claude executes it in the background.</p>
     <div class="card">${OV.suites.length ? `<table><thead><tr><th>Suite</th><th>Specs</th><th></th></tr></thead><tbody>${OV.suites.map((s) => `<tr><td class="mono"><b>test/${esc(s.name)}</b></td><td>${s.specs.map((f) => `<a target="_blank" href="${fileUrl(`test/${s.name}/${f}`)}">${esc(f)}</a>`).join('<br>')}</td>
       <td style="text-align:right"><select data-mode="${esc(s.name)}"><option value="parallel">Parallel</option><option value="sequential">Sequential</option></select> <button class="btn primary small" data-suite="${esc(s.name)}">Run</button></td></tr>`).join('')}</tbody></table>` : '<div class="empty">No suites with specs in test/.</div>'}</div>`;
+  document.getElementById('pwStop').onclick = () => act(() => api('/api/pw-dashboard/stop', { method: 'POST' }), 'Playwright dashboard stopped');
   document.querySelectorAll('[data-suite]').forEach((b) => { b.onclick = async () => {
     const suite = b.dataset.suite; const mode = document.querySelector(`[data-mode="${CSS.escape(suite)}"]`).value;
     const r = await act(() => api('/api/suites/run', { method: 'POST', body: { suite, mode } }), `Running ${suite}`);
@@ -709,6 +712,24 @@ function renderProjects() {
   document.getElementById('updPull').onclick = () => { if (confirm('Update QA Pilot to the latest version now?')) act(() => api('/api/update/pull', { method: 'POST' }), 'Updating'); };
   document.getElementById('launcherBtn').onclick = async () => { const r = await act(() => api('/api/launcher', { method: 'POST' })); if (r) toast(`Launcher saved: ${r.file}`); };
 }
+// Playwright dashboard: open a tab first (so the browser does not block the pop-up),
+// then point it at the dashboard once the hub has started it.
+document.addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-pw]'); if (!b) return;
+  e.preventDefault();
+  const w = window.open('', '_blank');
+  try {
+    const r = await api('/api/pw-dashboard', { method: 'POST' });
+    if (w) { w.location = r.url; toast(r.reused ? 'Playwright dashboard opened' : 'Playwright dashboard started'); }
+    else linkToast('Playwright dashboard is ready', r.url); // the browser blocked the new tab
+  } catch (err) { if (w) w.close(); toast(err.message, true); }
+});
+function linkToast(msg, url) {
+  const t = document.createElement('div'); t.className = 'toast';
+  t.innerHTML = `${esc(msg)} — <a href="${esc(url)}" target="_blank" rel="noreferrer" style="color:inherit;text-decoration:underline">open it</a>`;
+  document.body.appendChild(t); setTimeout(() => t.remove(), 12000);
+}
+const pwBtn = (cls = 'btn') => `<button class="${cls}" data-pw title="Watch the live test browsers in Playwright's dashboard">Playwright dashboard ↗</button>`;
 function openProject(id, sub = '') { setProject(id); location.hash = `#/${sub}`; }
 
 // ── Run detail: results, re-run failed, file bugs ───────────────────────────
@@ -719,7 +740,7 @@ function renderRun() {
   const drafts = v.drafts || [];
   const plan = v.plan;
   $app.innerHTML = `<div class="row spread"><div><h1>${esc(s.title || v.runId)}</h1><p class="sub" style="margin:0"><span class="mono">${esc(v.runId)}</span>${s.run && s.run.environment ? ` · ${esc(s.run.environment)}` : ''}</p></div>
-      <div class="row"><a class="btn primary" target="_blank" href="${fileUrl(`executions/${v.runId}/extent-report.html`)}">Report dashboard ↗</a>${failed.length ? `<button class="btn" id="rerunBtn">Re-run ${failed.length} failed</button>` : ''}</div></div>
+      <div class="row"><a class="btn primary" target="_blank" href="${fileUrl(`executions/${v.runId}/extent-report.html`)}">Report dashboard ↗</a>${failed.length ? `<button class="btn" id="rerunBtn">Re-run ${failed.length} failed</button>` : ''}${pwBtn()}</div></div>
     <div class="card" style="margin:16px 0"><div class="row spread"><h2>Results</h2>${countsBar(s.summary)}</div>
       <table><thead><tr><th>Scenario</th><th>Status</th><th>Spec</th></tr></thead><tbody>${cases.map((t) => `<tr><td>${esc(t.name)}</td><td><span class="pill ${t.status === 'passed' ? 'done' : t.status === 'failed' ? 'failed' : t.status === 'warning' ? 'warn' : ''}">${esc(t.status)}</span></td><td class="mono muted" style="font-size:12px">${esc(t.spec || '')}</td></tr>`).join('') || '<tr><td colspan="3" class="muted">No scenario data.</td></tr>'}</tbody></table></div>
     <div class="stage-body"><div>
