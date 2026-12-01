@@ -304,6 +304,21 @@ function req(base, method, p, { body, token, host } = {}) {
     assert.ok(all.every((t) => !t.includes(SENTINEL)));
   });
 
+  await test('case drafting tolerates a list returned as text, a JSON-only reply and malformed cases', async () => {
+    const { normalizeCases, normalizeGaps, structuredFrom } = require('./lib/stages.js');
+    const steps = [{ type: 'action', text: 'Open', expected: '' }, { type: 'validate', text: 'Submit', expected: 'Shown' }];
+    const a = normalizeCases(structuredFrom({ structured: { cases: JSON.stringify([{ title: 'A || B || x', steps }]) } }, 'cases'));
+    assert.strictEqual(a.cases.length, 1);
+    assert.deepStrictEqual(a.uncovered, [], 'uncovered is optional');
+    assert.deepStrictEqual(a.cases[0].steps[0], { type: 'action', text: 'Open' });
+    const b = normalizeCases(structuredFrom({ result: `Here:\n\`\`\`json\n${JSON.stringify({ cases: [{ title: 'y', steps }] })}\n\`\`\`` }, 'cases'));
+    assert.strictEqual(b.cases.length, 1, 'JSON found in the reply text');
+    const c = normalizeCases(structuredFrom({ structured: { cases: [{ title: '', steps }, 'junk', { title: 'no steps', steps: [] }] } }, 'cases'));
+    assert.deepStrictEqual([c.cases.length, c.dropped], [0, 3]);
+    const g = normalizeGaps(structuredFrom({ structured: { summary: 's', acceptanceCriteria: '["AC"]', gaps: JSON.stringify([{ question: 'Q?' }]) } }, 'gaps'));
+    assert.deepStrictEqual([g.gaps[0].id, g.gaps[0].risk, g.acceptanceCriteria], ['G1', 'Medium', ['AC']]);
+  });
+
   await hub.close();
   console.log(`\n${failures.length ? `${failures.length} FAILED, ` : ''}${passed} passed`);
   process.exitCode = failures.length ? 1 : 0;

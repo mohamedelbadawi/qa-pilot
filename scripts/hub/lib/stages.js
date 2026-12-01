@@ -60,6 +60,48 @@ function integrationEntries(projectRoot) {
   return out;
 }
 
+// Structured output is sometimes returned with a list encoded as a JSON string, or only
+// as JSON text in the final reply. Accept both rather than failing the stage.
+function coerceJson(v) {
+  if (typeof v !== 'string') return v;
+  const t = v.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
+  try { return JSON.parse(t); } catch { return v; }
+}
+function structuredFrom(r, key) {
+  let o = r.structured && typeof r.structured === 'object' ? { ...r.structured } : null;
+  if (!o || o[key] === undefined) {
+    const fromText = coerceJson(String(r.result || '').match(/\{[\s\S]*\}/) ? String(r.result).match(/\{[\s\S]*\}/)[0] : '');
+    if (fromText && typeof fromText === 'object') o = { ...fromText, ...(o || {}) };
+  }
+  if (!o) return null;
+  for (const k of Object.keys(o)) o[k] = coerceJson(o[k]);
+  return o;
+}
+function normalizeCases(o) {
+  const list = Array.isArray(o && o.cases) ? o.cases : [];
+  const cases = list.map((c) => coerceJson(c)).filter((c) => c && typeof c === 'object' && String(c.title || '').trim())
+    .map((c) => {
+      const steps = (Array.isArray(coerceJson(c.steps)) ? coerceJson(c.steps) : []).filter((x) => x && String(x.text || '').trim())
+        .map((x) => (x.type === 'validate' ? { type: 'validate', text: String(x.text).trim(), expected: String(x.expected || '').trim() } : { type: 'action', text: String(x.text).trim() }));
+      return {
+        title: String(c.title).trim(), kind: c.kind || 'happy', priority: ['High', 'Medium', 'Low'].includes(c.priority) ? c.priority : 'Medium',
+        covers: Array.isArray(c.covers) ? c.covers.map(String) : [], steps,
+      };
+    }).filter((c) => c.steps.length);
+  const uncovered = Array.isArray(o && o.uncovered) ? o.uncovered.map(String) : [];
+  return { cases, uncovered, dropped: list.length - cases.length };
+}
+function normalizeGaps(o) {
+  if (!o) return null;
+  const gaps = (Array.isArray(o.gaps) ? o.gaps : []).map((g) => coerceJson(g)).filter((g) => g && typeof g === 'object' && String(g.question || '').trim())
+    .map((g, i) => ({
+      id: String(g.id || `G${i + 1}`), category: String(g.category || 'ambiguity'), missing: String(g.missing || ''),
+      risk: ['High', 'Medium', 'Low'].includes(g.risk) ? g.risk : 'Medium', question: String(g.question).trim(),
+      options: Array.isArray(g.options) ? g.options.map(String) : [],
+    }));
+  return { summary: String(o.summary || ''), acceptanceCriteria: Array.isArray(o.acceptanceCriteria) ? o.acceptanceCriteria.map(String) : [], gaps };
+}
+
 function hashOf(obj) { return crypto.createHash('sha256').update(JSON.stringify(obj)).digest('hex').slice(0, 16); }
 
 function createPipeline({ store, emit = () => {}, claudeBin = 'claude', spawn, env = process.env, fetch } = {}) {
@@ -166,11 +208,12 @@ function createPipeline({ store, emit = () => {}, claudeBin = 'claude', spawn, e
         prompt: prompts.gapsPrompt({ context, conventions: readText(path.join(root, '.agentex', 'test-template.md')) }),
         jsonSchema: prompts.GAPS_SCHEMA, tools: '',
       }, (r) => {
-        if (!r.structured || !Array.isArray(r.structured.gaps)) throw new Error('Claude returned no gap list');
-        store.writeArtifact(key, 'gaps', r.structured);
-        store.setStage(key, 'answers', { status: r.structured.gaps.length ? 'waiting' : 'pending' });
-        log(key, 'gaps', `✔ ${r.structured.gaps.length} gaps, ${r.structured.acceptanceCriteria.length} acceptance criteria`);
-        return { count: r.structured.gaps.length };
+        const g = normalizeGaps(structuredFrom(r, 'gaps'));
+        if (!g || (!g.gaps.length && !g.summary)) throw new Error('Claude returned no gap list in the expected shape — run the gap review again');
+        store.writeArtifact(key, 'gaps', g);
+        store.setStage(key, 'answers', { status: g.gaps.length ? 'waiting' : 'pending' });
+        log(key, 'gaps', `✔ ${g.gaps.length} gaps, ${g.acceptanceCriteria.length} acceptance criteria`);
+        return { count: g.gaps.length };
       });
       return { started: 'gaps' };
     },
@@ -210,9 +253,11 @@ function createPipeline({ store, emit = () => {}, claudeBin = 'claude', spawn, e
         }),
         jsonSchema: prompts.CASES_SCHEMA, tools: '',
       }, (r) => {
-        if (!r.structured || !Array.isArray(r.structured.cases) || !r.structured.cases.length) throw new Error('Claude returned no test cases');
-        const cases = r.structured.cases.map((c, i) => ({ id: i + 1, ...c, steps: c.steps.map((s) => (s.type === 'action' ? { type: 'action', text: s.text } : s)) }));
-        store.writeArtifact(key, 'cases', { cases, uncovered: r.structured.uncovered || [] });
+        const n = normalizeCases(structuredFrom(r, 'cases'));
+        if (!n.cases.length) throw new Error('Claude returned no test cases in the expected shape — draft again');
+        if (n.dropped) log(key, 'cases', `⚠ ${n.dropped} malformed case(s) dropped`);
+        const cases = n.cases.map((c, i) => ({ id: i + 1, ...c }));
+        store.writeArtifact(key, 'cases', { cases, uncovered: n.uncovered });
         store.setStage(key, 'select', { status: 'waiting' });
         log(key, 'cases', `✔ ${cases.length} test cases drafted`);
         return { count: cases.length };
@@ -457,4 +502,4 @@ function listSuites(root) {
     }).filter((s) => s.specs.length);
 }
 
-module.exports = { createPipeline, listRuns, listSuites, integrationEntries, PLUGIN_ROOT, STAGES };
+module.exports = { createPipeline, listRuns, listSuites, integrationEntries, normalizeCases, normalizeGaps, structuredFrom, PLUGIN_ROOT, STAGES };

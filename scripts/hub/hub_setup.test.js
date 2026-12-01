@@ -32,6 +32,11 @@ function fakeSpawn(calls) {
   return (bin, args, opts) => {
     calls.push({ bin, args, cwd: opts.cwd });
     const c = new EventEmitter(); c.stdout = new PassThrough(); c.stderr = new PassThrough(); c.kill = () => {};
+    if (args[0] === 'show' && args[1] !== '--kill') { // playwright-cli show: a long-running dashboard server
+      setImmediate(() => c.stdout.write('Listening on http://localhost:55123\n'));
+      c.kill = () => { c.stdout.end(); setImmediate(() => c.emit('close', 0)); };
+      return c;
+    }
     setImmediate(() => {
       let code = 0;
       if (args[0] === 'auth' && args[1] === 'status') c.stdout.write(JSON.stringify({ loggedIn: true, authMethod: 'claude.ai', subscriptionType: 'pro', email: 'qa@example.com' }));
@@ -260,6 +265,26 @@ function req(base, method, p, { body, token } = {}) {
     const body = fs.readFileSync(r.json.file, 'utf8');
     assert.match(body, /scripts[\\/]hub[\\/]server\.js/);
     if (process.platform !== 'win32') assert.ok(fs.statSync(r.json.file).mode & 0o100);
+  });
+
+  await test('Playwright dashboard: refused without the driver, then started once and reused, then stopped', async () => {
+    const no = await req(base, 'POST', P('/pw-dashboard'), { token: T });
+    assert.strictEqual(no.status, 409);
+    assert.match(no.json.error, /Install browser/);
+    fs.mkdirSync(path.join(root(), 'node_modules', '.bin'), { recursive: true });
+    fs.writeFileSync(path.join(root(), 'node_modules', '.bin', 'playwright-cli'), '#!/bin/sh\n', { mode: 0o755 });
+    const a = await req(base, 'POST', P('/pw-dashboard'), { token: T });
+    assert.strictEqual(a.status, 200, a.text);
+    assert.strictEqual(a.json.url, 'http://localhost:55123');
+    const shows = () => calls.filter((c) => c.args[0] === 'show').length;
+    assert.strictEqual(shows(), 1);
+    const b = await req(base, 'POST', P('/pw-dashboard'), { token: T });
+    assert.strictEqual(b.json.reused, true);
+    assert.strictEqual(shows(), 1, 'a running dashboard is reused, not started twice');
+    assert.strictEqual((await req(base, 'GET', P('/pw-dashboard'), { token: T })).json.url, 'http://localhost:55123');
+    assert.strictEqual((await req(base, 'POST', P('/pw-dashboard/stop'), { token: T })).json.stopped, true);
+    await until(async () => (await req(base, 'GET', P('/pw-dashboard'), { token: T })).json.url === null);
+    assert.ok(await until(() => calls.some((c) => c.args[0] === 'show' && c.args[1] === '--kill')), 'stop also kills the background dashboard');
   });
 
   await test('removing a project forgets it but keeps its files', async () => {
