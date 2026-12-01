@@ -1,6 +1,6 @@
 ---
 name: hub
-description: "Open the QA Pilot Hub — a local dashboard that runs the whole Jira story-to-test flow from the browser (gap review, your answers, test cases, Jira approval, spec, execution) and tracks every story, run and defect. Usage: /agentex:hub [--port=7380]"
+description: "Open the QA Pilot Hub — one local dashboard for every QA project: create and set up projects, take Jira stories from gap review to executed tests, file defects as Jira bugs, and track runs and trends. Usage: /agentex:hub [--port=7380]"
 disable-model-invocation: true
 ---
 
@@ -10,8 +10,8 @@ Start the QA Pilot Hub for the current project.
 
 Arguments: (the argument text the user typed after the command's name)
 
-1. Run it from the project root (where `config/` and `test/` live), in the background — it is a
-   long-running local server:
+1. Run it in the background — it is a long-running local server. From a project folder it adds
+   and opens that project; from anywhere else it opens the Projects page:
 
    ```
    node "<agentex-root>/scripts/hub/server.js" (the argument text the user typed after the command's name)
@@ -19,12 +19,12 @@ Arguments: (the argument text the user typed after the command's name)
 
    It prints `open: http://127.0.0.1:<port>/?t=<token>` and opens the browser itself. Relay that
    link to the user; the token in it is what lets their browser use the hub, so do not shorten it.
-   `port … is in use` → offer `--port=7381`. Exit 1 "run this from your project folder" → the
-   current folder is the plugin itself; ask for the project folder.
+   `port … is in use` → the hub is probably already running: give the user the link it printed
+   before, or offer `--port=7381`.
 2. Tell the user, in one short paragraph:
-   - everything happens in the browser: pick a Jira story, run the gap review, answer the
-     questions, pick and approve test cases for Jira, generate the spec, run the tests, open
-     the reports;
+   - everything happens in the browser: create or add projects, finish setup (settings, secrets,
+     browser install, permissions), pick a Jira story, review gaps, answer questions, approve
+     test cases for Jira, run the tests, file defects as Jira bugs, and follow the trends;
    - stages marked "runs Claude in the background" use their own Claude Code login and the
      per-stage budget set on the Setup page — they should press **Check** on that page once;
    - nothing is written to Jira until they press **Approve and create on Jira** on the plan.

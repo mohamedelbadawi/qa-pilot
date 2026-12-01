@@ -2,22 +2,19 @@
 
 > **QA Pilot is a fork of [AgenTeX](https://github.com/MhmdElGazzar/agentex) by Mohamed Elgazzar** (MIT), adding `/agentex:story-to-test-command`: Jira story → gap review → your answers → test cases you pick → created on Jira → executed. Everything else below is AgenTeX and works the same.
 
-## QA Pilot Hub — everything from the browser (new in 0.30)
+## QA Pilot Hub — everything in one place (0.31)
 
-```
-/agentex:hub
-```
+Open it with `/agentex:hub` in Claude Code, from a terminal (`node <plugin>/scripts/hub/server.js`, from any folder), or by double-clicking the desktop launcher the hub can create for you. It runs at http://127.0.0.1:7380 — only reachable from your machine, protected by a per-launch token.
 
-or, from a terminal in your project folder: `node <plugin>/scripts/hub/server.js`
+| Page | What you do there |
+|---|---|
+| **Projects** | See every QA project on this computer; **create a new one** (folder, git, starter files) or add an existing folder. Sign in to Claude with your plan, test the connection, update QA Pilot, add a desktop launcher. |
+| **Setup** (per project) | Step by step: create project files · project settings (app URL, Jira site and project, link types) · **secrets** typed into a write-only form that saves to `.env` and only ever shows "set" · **Test Jira connection** · install the test browser · apply recommended Claude Code permissions · model and budget · migrate after an update. |
+| **Stories** | Search Jira, add a story, and take it through Context → Gap review → Your answers → Test cases → Pick & validate → Create on Jira → Spec → Execute, with live logs and cost. |
+| **Test runs** | Pass-rate trend, unstable (flip-flopping) scenarios, every run with its report. Open a run to **re-run only its failures** or **file its defects on Jira**: Claude drafts the bugs, you edit them, a dry run shows the exact writes, and nothing is filed before **Approve and file**. |
+| **Suites** | Run any `test/` folder with one click. |
 
-A local dashboard (http://127.0.0.1:7380, only reachable from your machine, protected by a per-launch token) where you run the whole flow without the chat:
-
-- **Stories** — search your Jira project and add a story; the hub reads it with its epic, linked issues and sub-tasks.
-- **Pipeline per story** — Context → Gap review → Your answers → Test cases → Pick & validate → Create on Jira → Spec → Execute, each with a button, its status, cost and a live activity log.
-- **Your decisions are forms** — answer gap questions (or leave them open), tick the cases to create, pick the Jira issue type and link type from your project's real options, and approve the exact write plan. Nothing is written to Jira before **Approve and create on Jira**.
-- **Tracking** — overview KPIs (stories, waiting for you, cases on Jira, pass rate, defects, Claude spend), every test run with its results and a link to its interactive report, and any `test/` suite runnable with one click.
-
-Stages marked "runs Claude in the background" start Claude Code headless (`claude -p`) with **your own Claude Code login** and a per-stage budget you set on the Setup page (press **Check** there once). Gap review and case drafting run with no tools at all; test runs use an allowlist that cannot read `.env`. State lives in `.agentex/hub/`.
+Every Jira write — test cases or bugs — needs the explicit approval of the exact plan; a changed plan must be approved again. Background steps use **your own Claude Code login** (your Claude plan or API key) with a per-step budget; gap review, case and bug drafting run with no tools at all, and test runs use a tool allowlist that cannot read `.env`. Hub state lives in `.agentex/hub/` and `~/.qa-pilot/`.
 
 ## Story to test (new in QA Pilot)
 
@@ -41,7 +38,7 @@ Needs a `jira` block in `config/project.json` and `JIRA_EMAIL` + `JIRA_API_TOKEN
 
 **Agentic QA for Claude Code — an agent plans, runs, and reports your tests so you don't click through them by hand.**
 
-[![Version](https://img.shields.io/badge/version-0.30.0-blue.svg)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.31.0-blue.svg)](./CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](./LICENSE)
 [![Claude Code Plugin](https://img.shields.io/badge/Claude%20Code-Plugin-8A2BE2.svg)](https://docs.anthropic.com/en/docs/claude-code)
 [![Playwright](https://img.shields.io/badge/Playwright-CLI-2EAD33.svg?logo=playwright&logoColor=white)](https://www.npmjs.com/package/@playwright/cli)
