@@ -1,0 +1,141 @@
+'use strict';
+// QA Pilot Hub — runs Claude Code in the background (`claude -p`) for one stage.
+//
+// Each stage is ONE headless invocation with --output-format stream-json, so its
+// progress streams into the hub while it works. Structured stages (gap review, case
+// drafting) pass --json-schema and get their answer back as `structured_output` on
+// the final result event; they also get NO tools (--tools ""), so they can only read
+// what the hub put in the prompt and cannot touch the project or Jira.
+//
+// Environment: the hub may itself be started from inside a Claude Code session. The
+// child must not inherit that session's identity (CLAUDECODE / CLAUDE_CODE_*), and a
+// session hosted by the desktop app or an SDK also injects per-session API
+// credentials that only work for that session — those are dropped too, so the child
+// uses the user's own Claude Code login.
+//
+// The spawn function is injectable for tests.
+
+const { spawn: nodeSpawn } = require('node:child_process');
+
+const SESSION_HINTS = ['CLAUDE_CODE_DESKTOP_APP_VERSION', 'CLAUDE_CODE_CHILD_SESSION', 'CLAUDE_AGENT_SDK_VERSION'];
+
+function childEnv(env = process.env) {
+  const out = {};
+  const hosted = SESSION_HINTS.some((k) => env[k] !== undefined);
+  for (const [k, v] of Object.entries(env)) {
+    if (k === 'CLAUDECODE' || k.startsWith('CLAUDE_CODE_') || k.startsWith('CLAUDE_AGENT_SDK_')) continue;
+    if (hosted && (k === 'ANTHROPIC_API_KEY' || k === 'ANTHROPIC_BASE_URL' || k === 'ANTHROPIC_AUTH_TOKEN')) continue;
+    out[k] = v;
+  }
+  return out;
+}
+
+// argv for `claude` (without the binary). opts:
+//   prompt (required), model, maxBudgetUsd, jsonSchema (object), tools (array|''),
+//   allowedTools (array), disallowedTools (array), permissionMode, appendSystemPrompt
+function buildArgs(opts) {
+  if (!opts || !opts.prompt) throw new Error('buildArgs: prompt is required');
+  const a = ['-p', opts.prompt, '--output-format', 'stream-json', '--verbose', '--no-session-persistence'];
+  if (opts.model) a.push('--model', String(opts.model));
+  if (opts.maxBudgetUsd) a.push('--max-budget-usd', String(opts.maxBudgetUsd));
+  if (opts.jsonSchema) a.push('--json-schema', JSON.stringify(opts.jsonSchema));
+  if (opts.tools !== undefined) a.push('--tools', Array.isArray(opts.tools) ? opts.tools.join(',') : String(opts.tools));
+  if (opts.allowedTools && opts.allowedTools.length) a.push('--allowedTools', ...opts.allowedTools);
+  if (opts.disallowedTools && opts.disallowedTools.length) a.push('--disallowedTools', ...opts.disallowedTools);
+  if (opts.permissionMode) a.push('--permission-mode', opts.permissionMode);
+  if (opts.appendSystemPrompt) a.push('--append-system-prompt', opts.appendSystemPrompt);
+  return a;
+}
+
+const clip = (s, n = 400) => {
+  const t = String(s == null ? '' : s).replace(/\s+/g, ' ').trim();
+  return t.length > n ? `${t.slice(0, n)}…` : t;
+};
+
+// One stream-json event → zero or more readable log lines.
+function describeEvent(ev) {
+  if (!ev || typeof ev !== 'object') return [];
+  if (ev.type === 'system' && ev.subtype === 'init') return [`▶ Claude started (model ${ev.model || 'default'})`];
+  if (ev.type === 'assistant' && ev.message && Array.isArray(ev.message.content)) {
+    const lines = [];
+    for (const c of ev.message.content) {
+      if (c.type === 'text' && c.text && c.text.trim()) lines.push(`💬 ${clip(c.text, 600)}`);
+      else if (c.type === 'tool_use') {
+        const i = c.input || {};
+        const what = i.command || i.file_path || i.pattern || i.description || i.prompt || '';
+        lines.push(`🔧 ${c.name}${what ? `: ${clip(what, 240)}` : ''}`);
+      }
+    }
+    return lines;
+  }
+  if (ev.type === 'user' && ev.message && Array.isArray(ev.message.content)) {
+    return ev.message.content.filter((c) => c.type === 'tool_result' && c.is_error)
+      .map((c) => `⚠ tool error: ${clip(typeof c.content === 'string' ? c.content : JSON.stringify(c.content), 240)}`);
+  }
+  if (ev.type === 'result') {
+    const cost = typeof ev.total_cost_usd === 'number' ? ` · $${ev.total_cost_usd.toFixed(3)}` : '';
+    return [ev.is_error ? `✖ Claude stopped with an error: ${clip(ev.result, 400)}${cost}` : `✔ Claude finished${cost}`];
+  }
+  return [];
+}
+
+// Start one run. Returns { child, done } where done resolves to
+//   { ok, result, structured, costUsd, error, exitCode }.
+// onLine(text) receives each readable log line as it happens.
+function runClaude(opts, { cwd, claudeBin = 'claude', spawn = nodeSpawn, env = process.env, onLine = () => {} } = {}) {
+  const args = buildArgs(opts);
+  const child = spawn(claudeBin, args, {
+    cwd, env: childEnv(env), stdio: ['ignore', 'pipe', 'pipe'],
+    shell: process.platform === 'win32',
+  });
+  let buf = '';
+  let stderr = '';
+  let final = null;
+  let settled = false;
+  const done = new Promise((resolve) => {
+    const finish = (exitCode, spawnError) => {
+      if (settled) return;
+      settled = true;
+      if (buf.trim()) handle(buf);
+      if (spawnError) {
+        const msg = spawnError.code === 'ENOENT'
+          ? 'the `claude` command was not found — install Claude Code, or set the hub\'s Claude path'
+          : `could not start claude: ${spawnError.message}`;
+        onLine(`✖ ${msg}`);
+        resolve({ ok: false, error: msg, exitCode: null, costUsd: 0 });
+        return;
+      }
+      if (!final) {
+        const err = clip(stderr, 600) || `claude exited with code ${exitCode} without a result`;
+        onLine(`✖ ${err}`);
+        resolve({ ok: false, error: err, exitCode, costUsd: 0 });
+        return;
+      }
+      const costUsd = typeof final.total_cost_usd === 'number' ? final.total_cost_usd : 0;
+      if (final.is_error || final.subtype !== 'success') {
+        resolve({ ok: false, error: clip(final.result || final.subtype || 'error', 600), exitCode, costUsd, result: final.result });
+        return;
+      }
+      resolve({ ok: true, result: final.result, structured: final.structured_output, costUsd, exitCode });
+    };
+    function handle(line) {
+      const t = line.trim();
+      if (!t) return;
+      let ev;
+      try { ev = JSON.parse(t); } catch { onLine(clip(t, 300)); return; }
+      if (ev.type === 'result') final = ev;
+      for (const l of describeEvent(ev)) onLine(l);
+    }
+    child.stdout.on('data', (d) => {
+      buf += d.toString('utf8');
+      let i;
+      while ((i = buf.indexOf('\n')) >= 0) { handle(buf.slice(0, i)); buf = buf.slice(i + 1); }
+    });
+    child.stderr.on('data', (d) => { stderr = (stderr + d.toString('utf8')).slice(-4000); });
+    child.on('error', (e) => finish(null, e));
+    child.on('close', (code) => finish(code));
+  });
+  return { child, done };
+}
+
+module.exports = { runClaude, buildArgs, childEnv, describeEvent };

@@ -1,0 +1,457 @@
+'use strict';
+// QA Pilot Hub — the story pipeline.
+//
+//   context  → story_context.js                         (script, read-only)
+//   gaps     → background Claude, JSON out, no tools     (costs tokens)
+//   answers  → the user's form                          (no Claude)
+//   cases    → background Claude, JSON out, no tools     (costs tokens)
+//   select   → the user's pick + create-cases.js dry run (script, zero writes)
+//   create   → create-cases.js --execute                 (Jira writes — ONLY after the
+//                                                        user's explicit approval of the
+//                                                        exact plan shown by `select`)
+//   spec     → cases_to_spec.js                         (writes test/<KEY>/<KEY>.md)
+//   run      → background Claude + test-execution skill (browser, reports)
+//
+// The deterministic stages call the plugin's own scripts in-process (their run()
+// exports), so they behave exactly as in chat. Every stage records its status,
+// timing, cost and error in the story's state; logs stream to listeners.
+
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const { STAGES } = require('./store.js');
+const prompts = require('./prompts.js');
+const { runClaude } = require('./claude_runner.js');
+
+const PLUGIN_ROOT = path.resolve(__dirname, '..', '..', '..');
+const SCRIPTS = {
+  storyContext: path.join(PLUGIN_ROOT, 'skills', 'story-to-test', 'scripts', 'story_context.js'),
+  casesToSpec: path.join(PLUGIN_ROOT, 'skills', 'story-to-test', 'scripts', 'cases_to_spec.js'),
+  createCases: path.join(PLUGIN_ROOT, 'skills', 'test-design', 'scripts', 'create-cases.js'),
+};
+const SUITE_RE = /^[A-Za-z0-9][A-Za-z0-9 _.-]*$/;
+
+function httpError(status, message) { const e = new Error(message); e.status = status; return e; }
+
+function readText(file, max = 20000) {
+  try { const t = fs.readFileSync(file, 'utf8'); return t.length > max ? `${t.slice(0, max)}\n…(truncated)` : t; } catch { return null; }
+}
+
+// Cataloged api:/db: entries a drafted step may reference (EXAMPLE catalogs skipped).
+function integrationEntries(projectRoot) {
+  const out = [];
+  const walk = (dir, depth) => {
+    let names = [];
+    try { names = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const d of names) {
+      const p = path.join(dir, d.name);
+      if (d.isDirectory() && depth < 4) walk(p, depth + 1);
+      else if (/_(api|db)\.json$/.test(d.name)) {
+        let cat; try { cat = JSON.parse(fs.readFileSync(p, 'utf8')); } catch { continue; }
+        if (!cat || /^EXAMPLE\b/i.test(String(cat.description || ''))) continue;
+        const kind = d.name.endsWith('_api.json') ? 'api' : 'db';
+        for (const e of (kind === 'api' ? cat.requests : cat.queries) || []) {
+          if (e && e.name) out.push({ kind, ref: `${cat.name}.${e.name}`, params: e.params || [], description: e.description || '' });
+        }
+      }
+    }
+  };
+  walk(path.join(projectRoot, 'integration'), 0);
+  return out;
+}
+
+function hashOf(obj) { return crypto.createHash('sha256').update(JSON.stringify(obj)).digest('hex').slice(0, 16); }
+
+function createPipeline({ store, emit = () => {}, claudeBin = 'claude', spawn, env = process.env, fetch } = {}) {
+  const root = store.projectRoot;
+  const jobs = new Map(); // key → { stage, child, startedAt }
+
+  const log = (key, stage, line) => {
+    const stamp = new Date().toISOString().slice(11, 19);
+    const text = `${stamp} ${line}`;
+    try {
+      fs.mkdirSync(path.dirname(store.logPath(key, stage)), { recursive: true });
+      fs.appendFileSync(store.logPath(key, stage), `${text}\n`);
+    } catch { /* logging never breaks a stage */ }
+    emit({ type: 'log', key, stage, line: text });
+  };
+  const changed = (key) => emit({ type: 'state', key });
+
+  function begin(key, stage) {
+    if (jobs.has(key)) throw httpError(409, `${key} already has a ${jobs.get(key).stage} stage running`);
+    try { fs.rmSync(store.logPath(key, stage), { force: true }); } catch { /* ignore */ }
+    store.resetFrom(key, stage);
+    store.setStage(key, stage, { status: 'running', startedAt: new Date().toISOString() });
+    changed(key);
+  }
+  function end(key, stage, patch) {
+    store.setStage(key, stage, { ...patch, endedAt: new Date().toISOString() });
+    changed(key);
+  }
+  function requireDone(key, stage) {
+    const st = store.getStory(key);
+    const s = st.stages[stage];
+    if (!s || (s.status !== 'done' && s.status !== 'skipped')) throw httpError(409, `run the "${stage}" stage first`);
+    return st;
+  }
+
+  // Background Claude for a stage; resolves when it finishes (callers do not await it).
+  function claudeStage(key, stage, opts, onResult) {
+    const settings = store.settings();
+    const { child, done } = runClaude(
+      { model: settings.model || undefined, maxBudgetUsd: settings.maxBudgetUsd, ...opts },
+      { cwd: root, claudeBin, spawn, env, onLine: (l) => log(key, stage, l) },
+    );
+    jobs.set(key, { stage, child, startedAt: Date.now() });
+    return done.then(async (r) => {
+      jobs.delete(key);
+      if (!r.ok) { end(key, stage, { status: 'failed', error: r.error, costUsd: r.costUsd || 0 }); return; }
+      try {
+        const extra = (await onResult(r)) || {};
+        end(key, stage, { status: 'done', costUsd: r.costUsd || 0, ...extra });
+      } catch (e) {
+        log(key, stage, `✖ ${e.message}`);
+        end(key, stage, { status: 'failed', error: e.message, costUsd: r.costUsd || 0 });
+      }
+    });
+  }
+
+  const P = {
+    jobs,
+    integrationEntries: () => integrationEntries(root),
+
+    addStory(key) {
+      const st = store.createStory(key);
+      changed(st.key);
+      return st;
+    },
+
+    cancel(key) {
+      const j = jobs.get(key);
+      if (!j) throw httpError(409, `${key} has nothing running`);
+      try { j.child.kill('SIGTERM'); } catch { /* already gone */ }
+      log(key, j.stage, '■ cancelled by the user');
+      return { cancelled: j.stage };
+    },
+
+    // ── 1. context (script) ────────────────────────────────────────────────
+    async context(key) {
+      begin(key, 'context');
+      log(key, 'context', '▶ reading the story, its epic, linked issues and sub-tasks from Jira');
+      const { run } = require(SCRIPTS.storyContext);
+      const r = await run(['--id', key], { cwd: root, fetch });
+      if (!r.out.ok) {
+        log(key, 'context', `✖ ${r.out.error.message}`);
+        end(key, 'context', { status: 'failed', error: r.out.error.message });
+        return r.out;
+      }
+      store.writeArtifact(key, 'context', r.out);
+      store.updateStory(key, (st) => {
+        st.title = r.out.story.title; st.url = r.out.story.url; st.state = r.out.story.state;
+        st.epic = r.out.epic ? { id: r.out.epic.id, title: r.out.epic.title } : null;
+        return st;
+      });
+      log(key, 'context', `✔ ${r.out.story.id} "${r.out.story.title}" · epic ${r.out.epic ? r.out.epic.id : 'none'} · ${r.out.linkedIssues.length} linked · ${r.out.subtasks.length} sub-tasks`);
+      end(key, 'context', { status: 'done' });
+      return r.out;
+    },
+
+    // ── 2. gap review (Claude) ─────────────────────────────────────────────
+    gaps(key) {
+      requireDone(key, 'context');
+      const context = store.readArtifact(key, 'context');
+      begin(key, 'gaps');
+      log(key, 'gaps', '▶ Claude is reviewing the story for gaps (no tools, read-only)');
+      claudeStage(key, 'gaps', {
+        prompt: prompts.gapsPrompt({ context, conventions: readText(path.join(root, '.agentex', 'test-template.md')) }),
+        jsonSchema: prompts.GAPS_SCHEMA, tools: '',
+      }, (r) => {
+        if (!r.structured || !Array.isArray(r.structured.gaps)) throw new Error('Claude returned no gap list');
+        store.writeArtifact(key, 'gaps', r.structured);
+        store.setStage(key, 'answers', { status: r.structured.gaps.length ? 'waiting' : 'pending' });
+        log(key, 'gaps', `✔ ${r.structured.gaps.length} gaps, ${r.structured.acceptanceCriteria.length} acceptance criteria`);
+        return { count: r.structured.gaps.length };
+      });
+      return { started: 'gaps' };
+    },
+
+    // ── 3. answers (user) ──────────────────────────────────────────────────
+    saveAnswers(key, answers) {
+      requireDone(key, 'gaps');
+      const gaps = (store.readArtifact(key, 'gaps') || {}).gaps || [];
+      if (!Array.isArray(answers)) throw httpError(400, 'answers must be a list');
+      const byId = new Map(answers.map((a) => [String(a.id), a]));
+      const out = gaps.map((g) => {
+        const a = byId.get(g.id) || {};
+        const text = String(a.answer || '').trim().slice(0, 2000);
+        return { id: g.id, question: g.question, answer: text, skipped: !text || !!a.skipped };
+      });
+      store.resetFrom(key, 'answers');
+      store.writeArtifact(key, 'answers', out);
+      store.setStage(key, 'answers', { status: 'done', endedAt: new Date().toISOString(), answered: out.filter((a) => !a.skipped).length, skipped: out.filter((a) => a.skipped).length });
+      log(key, 'answers', `✔ ${out.filter((a) => !a.skipped).length} answered, ${out.filter((a) => a.skipped).length} left open`);
+      changed(key);
+      return out;
+    },
+
+    // ── 4. draft cases (Claude) ────────────────────────────────────────────
+    cases(key) {
+      requireDone(key, 'answers');
+      const context = store.readArtifact(key, 'context');
+      const gaps = store.readArtifact(key, 'gaps');
+      const answers = store.readArtifact(key, 'answers', []);
+      begin(key, 'cases');
+      log(key, 'cases', '▶ Claude is drafting test cases from the ACs and your answers (no tools)');
+      claudeStage(key, 'cases', {
+        prompt: prompts.casesPrompt({
+          context, gaps, answers, story: key,
+          conventions: readText(path.join(root, '.agentex', 'test-template.md')),
+          integration: integrationEntries(root),
+        }),
+        jsonSchema: prompts.CASES_SCHEMA, tools: '',
+      }, (r) => {
+        if (!r.structured || !Array.isArray(r.structured.cases) || !r.structured.cases.length) throw new Error('Claude returned no test cases');
+        const cases = r.structured.cases.map((c, i) => ({ id: i + 1, ...c, steps: c.steps.map((s) => (s.type === 'action' ? { type: 'action', text: s.text } : s)) }));
+        store.writeArtifact(key, 'cases', { cases, uncovered: r.structured.uncovered || [] });
+        store.setStage(key, 'select', { status: 'waiting' });
+        log(key, 'cases', `✔ ${cases.length} test cases drafted`);
+        return { count: cases.length };
+      });
+      return { started: 'cases' };
+    },
+
+    // Edit one drafted case (title/priority/steps) before picking.
+    updateCase(key, id, patch) {
+      requireDone(key, 'cases');
+      const doc = store.readArtifact(key, 'cases');
+      const c = doc.cases.find((x) => x.id === Number(id));
+      if (!c) throw httpError(404, `no case ${id}`);
+      if (typeof patch.title === 'string' && patch.title.trim()) c.title = patch.title.trim().slice(0, 250);
+      if (['High', 'Medium', 'Low'].includes(patch.priority)) c.priority = patch.priority;
+      if (Array.isArray(patch.steps)) {
+        const steps = patch.steps.filter((s) => s && String(s.text || '').trim()).map((s) => (s.type === 'validate'
+          ? { type: 'validate', text: String(s.text).trim(), expected: String(s.expected || '').trim() }
+          : { type: 'action', text: String(s.text).trim() }));
+        if (!steps.length) throw httpError(400, 'a case needs at least one step');
+        c.steps = steps;
+      }
+      store.writeArtifact(key, 'cases', doc);
+      store.resetFrom(key, 'select');
+      store.setStage(key, 'select', { status: 'waiting' });
+      changed(key);
+      return c;
+    },
+
+    // ── 5. pick + dry run (script, zero writes) ────────────────────────────
+    async validate(key, { selected, artifactType, linkType, assignee, documentOnly } = {}) {
+      requireDone(key, 'cases');
+      const st = store.getStory(key);
+      const doc = store.readArtifact(key, 'cases');
+      const ids = (Array.isArray(selected) ? selected : []).map(Number);
+      const chosen = doc.cases.filter((c) => ids.includes(c.id));
+      if (!chosen.length) throw httpError(400, 'pick at least one test case');
+      store.resetFrom(key, 'select');
+      const selection = { ids: chosen.map((c) => c.id), artifactType: artifactType || null, linkType: linkType || null, assignee: assignee || null, documentOnly: !!documentOnly };
+      store.writeArtifact(key, 'selection', selection);
+
+      if (documentOnly) {
+        store.writeArtifact(key, 'plan', { ok: true, documentOnly: true, hash: hashOf({ selection, chosen }) });
+        store.setStage(key, 'select', { status: 'done', endedAt: new Date().toISOString(), picked: chosen.length, documentOnly: true });
+        store.setStage(key, 'create', { status: 'skipped', note: 'document only — nothing written to Jira' });
+        log(key, 'select', `✔ ${chosen.length} cases picked, document only (no Jira writes)`);
+        changed(key);
+        return { ok: true, documentOnly: true };
+      }
+
+      const spec = {
+        storyId: key,
+        ...(assignee ? { assignee } : {}),
+        ...(artifactType ? { artifactType } : {}),
+        ...(linkType ? { linkType } : {}),
+        cases: chosen.map((c) => ({ title: c.title, steps: c.steps })),
+      };
+      const specFile = store.artifactPath(key, 'create-spec');
+      store.writeArtifact(key, 'create-spec', spec);
+      log(key, 'select', `▶ dry run for ${chosen.length} cases on Jira (no writes)`);
+      const { run } = require(SCRIPTS.createCases);
+      const r = await run(['--spec', specFile], { cwd: root, fetch });
+      const plan = { ok: r.code === 0 && r.out.ok !== false, out: r.out, hash: hashOf({ spec }), title: st.title };
+      store.writeArtifact(key, 'plan', plan);
+      if (plan.ok) {
+        store.setStage(key, 'select', { status: 'done', endedAt: new Date().toISOString(), picked: chosen.length });
+        store.setStage(key, 'create', { status: 'waiting' });
+        log(key, 'select', `✔ plan ready: ${(r.out.plan || []).length} Jira writes — waiting for your approval`);
+      } else {
+        store.setStage(key, 'select', { status: 'waiting', blocked: true });
+        const reasons = (r.out.blocked || []).map((b) => b.reason).join(', ') || (r.out.error && r.out.error.message) || 'blocked';
+        log(key, 'select', `⚠ dry run blocked: ${reasons}`);
+      }
+      changed(key);
+      return plan;
+    },
+
+    // ── 6. create on Jira (script, writes — explicit approval only) ────────
+    async create(key, { approve, planHash } = {}) {
+      requireDone(key, 'select');
+      const plan = store.readArtifact(key, 'plan');
+      if (!plan || !plan.ok || plan.documentOnly) throw httpError(409, 'there is no approved-able plan — validate the picked cases first');
+      if (approve !== true) throw httpError(400, 'creating on Jira needs an explicit approval');
+      if (planHash !== plan.hash) throw httpError(409, 'the plan changed since you reviewed it — review the new plan and approve again');
+      const spec = store.readArtifact(key, 'create-spec');
+      if (hashOf({ spec }) !== plan.hash) throw httpError(409, 'the picked cases changed since the dry run — validate again');
+      begin(key, 'create');
+      log(key, 'create', `▶ creating ${spec.cases.length} test cases on Jira (approved by you)`);
+      const { run } = require(SCRIPTS.createCases);
+      const r = await run(['--spec', store.artifactPath(key, 'create-spec'), '--execute'], { cwd: root, fetch });
+      store.writeArtifact(key, 'created', r.out);
+      const made = ((r.out.created || {}).testCases || []);
+      for (const c of made) log(key, 'create', `✔ ${c.id} ${c.title}`);
+      if (r.code === 0) {
+        end(key, 'create', { status: 'done', created: made.length });
+      } else {
+        const msg = (r.out.error && r.out.error.message) || `${made.length} of ${spec.cases.length} created — see the ledger`;
+        log(key, 'create', `✖ ${msg}`);
+        end(key, 'create', { status: 'failed', error: msg, created: made.length });
+      }
+      return r.out;
+    },
+
+    // ── 7. spec (script) ───────────────────────────────────────────────────
+    spec(key, { target, environment, force } = {}) {
+      requireDone(key, 'select');
+      const st = store.getStory(key);
+      const c = st.stages.create.status;
+      if (c !== 'done' && c !== 'skipped' && c !== 'failed') throw httpError(409, 'create the cases on Jira first, or pick "document only"');
+      const settings = store.settings();
+      const context = store.readArtifact(key, 'context') || {};
+      const gaps = store.readArtifact(key, 'gaps') || {};
+      const answers = store.readArtifact(key, 'answers', []);
+      const sel = store.readArtifact(key, 'selection');
+      const doc = store.readArtifact(key, 'cases');
+      const chosen = doc.cases.filter((x) => sel.ids.includes(x.id));
+      store.writeArtifact(key, 'spec-input', {
+        storyId: key, storyTitle: st.title, storyUrl: st.url, epic: st.epic,
+        acceptanceCriteria: gaps.acceptanceCriteria || [],
+        clarifications: answers.filter((a) => !a.skipped).map((a) => ({ question: a.question, answer: a.answer })),
+        cases: chosen.map((x) => ({ title: x.title, covers: x.covers, steps: x.steps })),
+      });
+      const t = (target || settings.targetUrl || '').trim();
+      const e = (environment || settings.environment || '').trim();
+      const args = ['--cases', store.artifactPath(key, 'spec-input')];
+      const createdFile = store.artifactPath(key, 'created');
+      if (fs.existsSync(createdFile)) args.push('--created', createdFile);
+      if (t) args.push('--target', t);
+      if (e) args.push('--env', e);
+      if (force) args.push('--force');
+      const { run } = require(SCRIPTS.casesToSpec);
+      const r = run(args, { cwd: root });
+      if (!r.out.ok) {
+        store.setStage(key, 'spec', { status: 'failed', error: r.out.error.message });
+        changed(key);
+        throw httpError(409, r.out.error.message);
+      }
+      // Open questions (skipped answers) go into the spec so they stay visible.
+      const open = answers.filter((a) => a.skipped);
+      if (open.length) {
+        fs.appendFileSync(path.join(root, r.out.spec), `\n## Open questions\n${open.map((a) => `- ${a.id}: ${a.question}`).join('\n')}\n`);
+      }
+      store.resetFrom(key, 'spec');
+      store.setStage(key, 'spec', { status: 'done', endedAt: new Date().toISOString(), path: r.out.spec, suite: r.out.suite, scenarios: r.out.scenarios });
+      log(key, 'spec', `✔ wrote ${r.out.spec} (${r.out.scenarios} scenarios, ${r.out.linkedToJira} linked to Jira)`);
+      changed(key);
+      return r.out;
+    },
+
+    // ── 8. execute (Claude + test-execution) ───────────────────────────────
+    run(key, { mode } = {}) {
+      const st = requireDone(key, 'spec');
+      return P.runSuite(st.stages.spec.suite.replace(/\/$/, ''), { mode, key });
+    },
+
+    // Run any suite folder under test/ (also used by the Suites page).
+    runSuite(suite, { mode, key = null } = {}) {
+      if (!SUITE_RE.test(String(suite)) || String(suite).includes('..')) throw httpError(400, `bad suite name "${suite}"`);
+      if (!fs.existsSync(path.join(root, 'test', suite))) throw httpError(404, `test/${suite} does not exist`);
+      const settings = store.settings();
+      const runMode = mode === 'sequential' || mode === 'parallel' ? mode : settings.runMode;
+      const jobKey = key || store.createStory(`SUITE-${(hashOf(suite).replace(/\D/g, '') || '1').slice(0, 6)}`, { title: `Suite ${suite}`, suiteOnly: suite }).key;
+      const startedAt = Date.now();
+      begin(jobKey, 'run');
+      log(jobKey, 'run', `▶ Claude is running test/${suite} (${runMode}, autonomous)`);
+      claudeStage(jobKey, 'run', {
+        prompt: prompts.runPrompt({ suite, pluginRoot: PLUGIN_ROOT, mode: runMode, target: settings.targetUrl, environment: settings.environment }),
+        allowedTools: prompts.RUN_ALLOWED_TOOLS,
+        disallowedTools: prompts.RUN_DISALLOWED_TOOLS,
+        permissionMode: 'acceptEdits',
+      }, (r) => {
+        const m = /RUN_DIR=(executions\/[^\s`'"]+)/.exec(String(r.result || ''));
+        let runDir = m ? m[1].replace(/\/$/, '') : null;
+        if (!runDir || !fs.existsSync(path.join(root, runDir))) runDir = newestRunSince(root, startedAt);
+        if (!runDir) throw new Error('the run finished but no executions/ folder was written');
+        const summary = readSummary(root, runDir);
+        log(jobKey, 'run', `✔ ${runDir}: ${summary ? countsLine(summary.summary) : 'no run-summary.json'}`);
+        return { runDir, summary: summary ? summary.summary : null };
+      });
+      return { started: 'run', key: jobKey };
+    },
+  };
+  return P;
+}
+
+function newestRunSince(root, sinceMs) {
+  let names = [];
+  try { names = fs.readdirSync(path.join(root, 'executions')); } catch { return null; }
+  const dirs = names.filter((n) => n.startsWith('execu_'))
+    .map((n) => ({ n, t: fs.statSync(path.join(root, 'executions', n)).mtimeMs }))
+    .filter((d) => d.t >= sinceMs - 5000)
+    .sort((a, b) => b.t - a.t);
+  return dirs.length ? `executions/${dirs[0].n}` : null;
+}
+
+function readSummary(root, runDir) {
+  try { return JSON.parse(fs.readFileSync(path.join(root, runDir, 'run-summary.json'), 'utf8')); } catch { return null; }
+}
+
+function countsLine(s) {
+  if (!s) return '';
+  const parts = [`${s.passed || 0} passed`, `${s.failed || 0} failed`, `${s.blocked || 0} blocked`];
+  if (s.warnings) parts.push(`${s.warnings} warnings`);
+  if (s.flaky) parts.push(`${s.flaky} flaky`);
+  return parts.join(', ');
+}
+
+// All runs in executions/, newest first, from their run-summary.json.
+function listRuns(root) {
+  let names = [];
+  try { names = fs.readdirSync(path.join(root, 'executions')); } catch { return []; }
+  return names.filter((n) => n.startsWith('execu_')).map((n) => {
+    const dir = `executions/${n}`;
+    const s = readSummary(root, dir);
+    const has = (f) => fs.existsSync(path.join(root, dir, f));
+    return {
+      dir, id: n,
+      title: s ? s.title : n,
+      startedAt: s && s.run ? s.run.startedAt : null,
+      durationMs: s && s.run ? s.run.durationMs : null,
+      environment: s && s.run ? s.run.environment : null,
+      summary: s ? s.summary : null,
+      defects: s && Array.isArray(s.defects) ? s.defects.map((d) => ({ id: d.id, title: d.title, severity: d.severity, scenario: d.scenario })) : [],
+      report: has('extent-report.html') ? `${dir}/extent-report.html` : null,
+      markdown: has('report.md') ? `${dir}/report.md` : null,
+    };
+  }).sort((a, b) => String(b.id).localeCompare(String(a.id)));
+}
+
+// Suite folders under test/ with their spec files.
+function listSuites(root) {
+  let names = [];
+  try { names = fs.readdirSync(path.join(root, 'test'), { withFileTypes: true }); } catch { return []; }
+  return names.filter((d) => d.isDirectory() && !d.name.startsWith('.'))
+    .map((d) => {
+      let specs = [];
+      try { specs = fs.readdirSync(path.join(root, 'test', d.name)).filter((f) => f.endsWith('.md') && f !== 'README.md'); } catch { /* ignore */ }
+      return { name: d.name, specs };
+    }).filter((s) => s.specs.length);
+}
+
+module.exports = { createPipeline, listRuns, listSuites, integrationEntries, PLUGIN_ROOT, STAGES };
