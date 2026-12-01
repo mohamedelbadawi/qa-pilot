@@ -22,6 +22,7 @@ const crypto = require('node:crypto');
 const { STAGES } = require('./store.js');
 const prompts = require('./prompts.js');
 const { runClaude } = require('./claude_runner.js');
+const live = require('./live.js');
 
 const PLUGIN_ROOT = path.resolve(__dirname, '..', '..', '..');
 const SCRIPTS = {
@@ -424,10 +425,20 @@ function createPipeline({ store, emit = () => {}, claudeBin = 'claude', spawn, e
       const jobKey = key || store.createStory(`SUITE-${(hashOf(suite).replace(/\D/g, '') || '1').slice(0, 6)}`, { title: `Suite ${suite}`, suiteOnly: suite }).key;
       const startedAt = Date.now();
       require('./setup.js').ensurePlaywrightWorkspace(root); // so the Playwright dashboard sees this run's browsers
+      // The scenarios are known before the run starts: list them all as pending, then let the
+      // run report each one (progress.js) while the hub watches the progress file.
+      const specFiles = onlySpecs || listSpecFiles(root, suite);
+      const progressRel = path.relative(root, store.artifactPath(jobKey, 'progress')).split(path.sep).join('/');
       begin(jobKey, 'run');
+      try { fs.rmSync(store.artifactPath(jobKey, 'progress'), { force: true }); } catch { /* ignore */ }
+      store.writeArtifact(jobKey, 'live', { startedAt: new Date().toISOString(), suite, specs: specFiles, rows: live.scenariosFor(root, specFiles) });
+      let lastMtime = 0;
+      const watch = setInterval(() => {
+        try { const m = fs.statSync(store.artifactPath(jobKey, 'progress')).mtimeMs; if (m !== lastMtime) { lastMtime = m; emit({ type: 'live', key: jobKey }); } } catch { /* no progress yet */ }
+      }, 700);
       log(jobKey, 'run', `▶ Claude is running test/${suite}${onlySpecs ? ` — only ${onlySpecs.length} spec file(s) that failed` : ''} (${runMode}, autonomous)`);
-      claudeStage(jobKey, 'run', {
-        prompt: prompts.runPrompt({ suite, pluginRoot: PLUGIN_ROOT, mode: runMode, target: settings.targetUrl, environment: settings.environment, specs: onlySpecs }),
+      const runDone = claudeStage(jobKey, 'run', {
+        prompt: prompts.runPrompt({ suite, pluginRoot: PLUGIN_ROOT, mode: runMode, target: settings.targetUrl, environment: settings.environment, specs: onlySpecs, progressFile: progressRel }),
         allowedTools: prompts.RUN_ALLOWED_TOOLS,
         disallowedTools: prompts.RUN_DISALLOWED_TOOLS,
         permissionMode: 'acceptEdits',
@@ -440,10 +451,15 @@ function createPipeline({ store, emit = () => {}, claudeBin = 'claude', spawn, e
         log(jobKey, 'run', `✔ ${runDir}: ${summary ? countsLine(summary.summary) : 'no run-summary.json'}`);
         return { runDir, summary: summary ? summary.summary : null };
       });
+      runDone.finally(() => { clearInterval(watch); emit({ type: 'live', key: jobKey }); });
       return { started: 'run', key: jobKey };
     },
   };
   return P;
+}
+
+function listSpecFiles(root, suite) {
+  try { return fs.readdirSync(path.join(root, 'test', suite)).filter((f) => f.endsWith('.md') && f !== 'README.md').sort().map((f) => `test/${suite}/${f}`); } catch { return []; }
 }
 
 function newestRunSince(root, sinceMs) {

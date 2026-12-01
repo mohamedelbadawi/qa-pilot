@@ -297,6 +297,21 @@ async function runJiraBug(adapter, spec, args, cwd) {
   }
   validation.linkType = linkType;
 
+  // 6b) optional: the test case (a Jira issue) that found this bug — read first, linked second.
+  const testCaseKey = spec.testCaseId ? String(spec.testCaseId).trim().toUpperCase() : null;
+  if (testCaseKey) {
+    if (!/^[A-Z][A-Z0-9_]*-\d+$/.test(testCaseKey)) {
+      blocked.push({ reason: 'test-case-not-found', message: `testCaseId "${spec.testCaseId}" is not a Jira issue key` });
+    } else {
+      try {
+        const tc = await adapter.getWorkItem(testCaseKey);
+        validation.testCase = { id: testCaseKey, title: ((tc && tc.fields) || {}).summary || null };
+      } catch (e) {
+        blocked.push({ reason: 'test-case-not-found', message: `test case ${testCaseKey} could not be read: ${e.message}` });
+      }
+    }
+  }
+
   // 7) attachment structural checks + evidence policy (unchanged discipline).
   const atts = spec.attachments || [];
   const checkedBytes = new Map(); // file -> the bytes the structural check read
@@ -350,7 +365,11 @@ async function runJiraBug(adapter, spec, args, cwd) {
       plan.push({ step: 'upload-attachment', describe: `${d.method} ${d.url} (after the create — Jira attaches to an existing issue)`, file: a, request: d });
     }
     const dLink = await adapter.addRelation('{new-bug-key}', linkType, storyKey, { execute: false });
-    plan.push({ step: 'link-story', describe: `${dLink.method} ${dLink.url} (${linkType} -> ${storyKey}, the only link)`, request: dLink });
+    plan.push({ step: 'link-story', describe: `${dLink.method} ${dLink.url} (${linkType} -> ${storyKey}${testCaseKey ? '' : ', the only link'})`, request: dLink });
+    if (testCaseKey) {
+      const dTc = await adapter.addRelation('{new-bug-key}', linkType, testCaseKey, { execute: false });
+      plan.push({ step: 'link-test-case', describe: `${dTc.method} ${dTc.url} (${linkType} -> test case ${testCaseKey})`, request: dTc });
+    }
     return { code: 0, out: { ok: true, mode: 'plan', validation, plan, cache: cacheOut } };
   }
 
@@ -378,12 +397,20 @@ async function runJiraBug(adapter, spec, args, cwd) {
     })),
     {
       step: 'link-story',
-      describe: `link the Bug -> story ${storyKey} (${linkType}, POST /rest/api/3/issueLink — the only link)`,
+      describe: `link the Bug -> story ${storyKey} (${linkType}, POST /rest/api/3/issueLink${testCaseKey ? '' : ' — the only link'})`,
       run: async () => {
         await adapter.addRelation(bugKey, linkType, storyKey, { execute: true });
         return { id: bugKey, url: bugUrl };
       },
     },
+    ...(testCaseKey ? [{
+      step: 'link-test-case',
+      describe: `link the Bug -> test case ${testCaseKey} (${linkType}, POST /rest/api/3/issueLink)`,
+      run: async () => {
+        await adapter.addRelation(bugKey, linkType, testCaseKey, { execute: true });
+        return { id: bugKey, url: bugUrl };
+      },
+    }] : []),
   ];
   const ledger = await new WritePlan(intents).execute();
   const allDone = ledger.every((l) => l.status === 'done');
