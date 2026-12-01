@@ -27,6 +27,7 @@ async function until(fn, ms = 4000) {
 
 const SENTINEL = 'SENTINEL-HUB-JIRA-TOKEN-5566';
 for (const n of ['JIRA_EMAIL', 'JIRA_API_TOKEN']) delete process.env[n];
+process.env.QA_PILOT_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'qa-pilot-home-'));
 
 function project() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qa-pilot-hub-'));
@@ -147,50 +148,53 @@ function req(base, method, p, { body, token, host } = {}) {
   const link = await hub.listen();
   const base = new URL(link).origin;
   const T = hub.token;
+  const PID = hub.startProject;
+  const P = (p) => `/api/p/${PID}${p}`;
 
   await test('security: the page needs no token, every API and file call does; foreign Host is refused', async () => {
     const page = await req(base, 'GET', '/');
     assert.strictEqual(page.status, 200);
     assert.ok(page.text.includes(T), 'the page carries this launch\'s token');
-    assert.strictEqual((await req(base, 'GET', '/api/overview')).status, 403);
-    assert.strictEqual((await req(base, 'GET', '/api/overview', { token: 'wrong' })).status, 403);
-    assert.strictEqual((await req(base, 'GET', '/api/overview', { token: T, host: 'evil.example:80' })).status, 403);
-    assert.strictEqual((await req(base, 'GET', '/api/overview', { token: T })).status, 200);
+    assert.strictEqual((await req(base, 'GET', P('/overview'))).status, 403);
+    assert.strictEqual((await req(base, 'GET', P('/overview'), { token: 'wrong' })).status, 403);
+    assert.strictEqual((await req(base, 'GET', P('/overview'), { token: T, host: 'evil.example:80' })).status, 403);
+    assert.strictEqual((await req(base, 'GET', P('/overview'), { token: T })).status, 200);
   });
 
   await test('setup reports presence of Jira credentials, never their values', async () => {
-    const r = await req(base, 'GET', '/api/setup', { token: T });
-    assert.strictEqual(r.json.jira.token, true);
-    assert.strictEqual(r.json.jira.configured, true);
+    const r = await req(base, 'GET', P('/setup'), { token: T });
+    assert.strictEqual(r.json.status.jira.token, true);
+    assert.strictEqual(r.json.status.jira.configured, true);
+    assert.ok(r.json.secrets.find((x) => x.name === 'JIRA_API_TOKEN').set);
     assert.ok(!r.text.includes(SENTINEL));
   });
 
   await test('files: only executions/ and test/; .env and traversal refused', async () => {
     fs.mkdirSync(path.join(dir, 'test', 's1'), { recursive: true });
     fs.writeFileSync(path.join(dir, 'test', 's1', 'a.md'), '# Spec');
-    assert.strictEqual((await req(base, 'GET', `/files?p=test/s1/a.md&t=${T}`)).status, 200);
-    assert.strictEqual((await req(base, 'GET', `/files?p=.env&t=${T}`)).status, 403);
-    assert.strictEqual((await req(base, 'GET', `/files?p=test/../.env&t=${T}`)).status, 403);
-    assert.strictEqual((await req(base, 'GET', `/files?p=config/project.json&t=${T}`)).status, 403);
+    assert.strictEqual((await req(base, 'GET', `/files?pid=${PID}&p=test/s1/a.md&t=${T}`)).status, 200);
+    assert.strictEqual((await req(base, 'GET', `/files?pid=${PID}&p=.env&t=${T}`)).status, 403);
+    assert.strictEqual((await req(base, 'GET', `/files?pid=${PID}&p=test/../.env&t=${T}`)).status, 403);
+    assert.strictEqual((await req(base, 'GET', `/files?pid=${PID}&p=config/project.json&t=${T}`)).status, 403);
   });
 
   await test('Jira search returns stories and marks tracked ones', async () => {
-    const r = await req(base, 'GET', '/api/jira/search?q=review', { token: T });
+    const r = await req(base, 'GET', P('/jira/search?q=review'), { token: T });
     assert.strictEqual(r.status, 200, r.text);
     assert.strictEqual(r.json.issues[0].key, 'PROJ-9');
     assert.strictEqual(r.json.issues[0].tracked, false);
   });
 
   await test('bad keys and untracked stories are rejected', async () => {
-    assert.strictEqual((await req(base, 'POST', '/api/stories', { token: T, body: { key: '../etc' } })).status, 400);
-    assert.strictEqual((await req(base, 'GET', '/api/stories/PROJ-404', { token: T })).status, 404);
+    assert.strictEqual((await req(base, 'POST', P('/stories'), { token: T, body: { key: '../etc' } })).status, 400);
+    assert.strictEqual((await req(base, 'GET', P('/stories/PROJ-404'), { token: T })).status, 404);
   });
 
-  const K = '/api/stories/PROJ-9';
+  const K = P('/stories/PROJ-9');
   const story = async () => (await req(base, 'GET', K, { token: T })).json;
 
   await test('pipeline: add → context (Jira read) → gaps (Claude, no tools, JSON schema)', async () => {
-    assert.strictEqual((await req(base, 'POST', '/api/stories', { token: T, body: { key: 'proj-9' } })).status, 201);
+    assert.strictEqual((await req(base, 'POST', P('/stories'), { token: T, body: { key: 'proj-9' } })).status, 201);
     await until(async () => (await story()).stages.context.status === 'done');
     const s1 = await story();
     assert.strictEqual(s1.title, 'Customer leaves a review');
@@ -264,7 +268,7 @@ function req(base, method, p, { body, token, host } = {}) {
     assert.match(call.args[1], /test\/PROJ-9/);
     assert.ok(call.args.includes('--allowedTools') && call.args.includes('--disallowedTools'));
     assert.ok(call.args.includes('Read(./.env)'), '.env reads are denied');
-    const ov = (await req(base, 'GET', '/api/overview', { token: T })).json;
+    const ov = (await req(base, 'GET', P('/overview'), { token: T })).json;
     assert.strictEqual(ov.runs[0].defects[0].title, 'Length not enforced');
     assert.strictEqual(ov.stories[0].created, 2);
   });
@@ -274,21 +278,22 @@ function req(base, method, p, { body, token, host } = {}) {
     const dir2 = project();
     const hub2 = createHub({ projectRoot: dir2, port: 0, spawn: (b, a, o) => { const c = fakeSpawn(dir2, [])(b, ['-p', 'HANG'], o); return c; }, fetch: fakeJira() });
     const b2 = new URL(await hub2.listen()).origin;
-    await req(b2, 'POST', '/api/stories', { token: hub2.token, body: { key: 'PROJ-9' } });
-    await until(async () => (await req(b2, 'GET', K, { token: hub2.token })).json.stages.context.status === 'done');
-    assert.strictEqual((await req(b2, 'POST', `${K}/gaps`, { token: hub2.token })).status, 202);
-    assert.strictEqual((await req(b2, 'POST', `${K}/gaps`, { token: hub2.token })).status, 409, 'second job refused');
-    assert.strictEqual((await req(b2, 'POST', `${K}/cancel`, { token: hub2.token })).status, 200);
-    await until(async () => (await req(b2, 'GET', K, { token: hub2.token })).json.stages.gaps.status === 'failed');
+    const K2 = `/api/p/${hub2.startProject}/stories/PROJ-9`;
+    await req(b2, 'POST', `/api/p/${hub2.startProject}/stories`, { token: hub2.token, body: { key: 'PROJ-9' } });
+    await until(async () => (await req(b2, 'GET', K2, { token: hub2.token })).json.stages.context.status === 'done');
+    assert.strictEqual((await req(b2, 'POST', `${K2}/gaps`, { token: hub2.token })).status, 202);
+    assert.strictEqual((await req(b2, 'POST', `${K2}/gaps`, { token: hub2.token })).status, 409, 'second job refused');
+    assert.strictEqual((await req(b2, 'POST', `${K2}/cancel`, { token: hub2.token })).status, 200);
+    await until(async () => (await req(b2, 'GET', K2, { token: hub2.token })).json.stages.gaps.status === 'failed');
     await hub2.close();
   });
 
   await test('restart: a stage left running is marked interrupted', async () => {
-    const st = hub.store.setStage('PROJ-9', 'run', { status: 'running' });
+    const st = hub.ctx(PID).store.setStage('PROJ-9', 'run', { status: 'running' });
     assert.strictEqual(st.stages.run.status, 'running');
     const hub3 = createHub({ projectRoot: dir, port: 0, spawn: fakeSpawn(dir, []), fetch: jira });
-    assert.strictEqual(hub3.store.getStory('PROJ-9').stages.run.status, 'failed');
-    assert.match(hub3.store.getStory('PROJ-9').stages.run.error, /interrupted/);
+    assert.strictEqual(hub3.ctx(PID).store.getStory('PROJ-9').stages.run.status, 'failed');
+    assert.match(hub3.ctx(PID).store.getStory('PROJ-9').stages.run.error, /interrupted/);
   });
 
   await test('nothing the hub stored or served contains the Jira token', async () => {

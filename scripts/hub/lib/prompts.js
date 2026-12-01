@@ -110,13 +110,14 @@ function casesPrompt({ context, gaps, answers, conventions, integration, story }
   ].join('\n');
 }
 
-function runPrompt({ suite, pluginRoot, mode, target, environment }) {
+function runPrompt({ suite, pluginRoot, mode, target, environment, specs }) {
   return [
     `Run the QA Pilot test suite "${suite}" in ${mode} mode, autonomously: nobody is watching this session, so do not stop to ask questions.`,
     `The plugin is installed at ${pluginRoot}. Wherever its files refer to the plugin root variable (CLAUDE_PLUGIN_ROOT), use that path.`,
     `Read ${pluginRoot}/skills/test-execution/SKILL.md first and follow it, using its ${mode === 'parallel' ? 'parallel' : 'sequential'} procedure` +
       (mode === 'sequential' ? ' but WITHOUT stopping at checkpoints: treat every checkpoint as approved and record that in report.md.' : '.'),
     `Suite folder: test/${suite}. ${target ? `Target URL: ${target}.` : 'Use each spec\'s Target: line or the environment portalUrl.'}${environment ? ` Environment: ${environment}.` : ''}`,
+    ...(specs && specs.length ? [`Run ONLY these spec files (a re-run of earlier failures): ${specs.join(', ')}.`] : []),
     'Mandatory at the end: report.md, run-summary.json and extent-report.html in the run folder (the extent-report skill).',
     'Never read .env, never print secrets, never create accounts, never complete payments or other irreversible transactions, never write to Jira or any tracker.',
     'Finish with one line: RUN_DIR=<the executions/execu_… folder you wrote>.',

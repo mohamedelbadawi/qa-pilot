@@ -19,6 +19,7 @@
     --bad: #ff6b74; --bad-soft: #321a1d; --wait: #b79bff; --wait-soft: #261e3d; }
 }
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 html, body { margin: 0; }
 body { min-height: 100vh; }
 body { font: 14px/1.5 var(--sans); background: var(--bg); color: var(--text); display: grid; grid-template-columns: 220px 1fr; align-items: start; }
@@ -31,6 +32,7 @@ nav.side a { display: flex; align-items: center; justify-content: space-between;
 nav.side a:hover { background: var(--panel-2); text-decoration: none; color: var(--text); }
 nav.side a.on { background: var(--accent-soft); color: var(--accent); }
 nav.side .count { font-size: 12px; background: var(--wait-soft); color: var(--wait); border-radius: 999px; padding: 0 8px; font-weight: 600; }
+.projhead { margin: 14px 10px 6px; padding-top: 12px; border-top: 1px solid var(--line); font-weight: 700; }
 nav.side .foot { margin-top: auto; padding: 10px; font-size: 12px; color: var(--muted); }
 .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); margin-right: 6px; vertical-align: middle; }
 .dot.live { background: var(--ok); } .dot.off { background: var(--bad); }
@@ -98,7 +100,9 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent-soft
 .bar span { display: block; } .bar .p { background: var(--ok); } .bar .f { background: var(--bad); } .bar .b { background: var(--warn); } .bar .w { background: #d8b440; }
 .toast { position: fixed; right: 20px; bottom: 20px; background: var(--text); color: var(--bg); padding: 10px 16px; border-radius: 9px; font-weight: 500; max-width: 420px; box-shadow: 0 8px 24px rgba(0,0,0,.2); }
 .toast.bad { background: var(--bad); color: #fff; }
-label.f { display: grid; gap: 4px; font-size: 13px; font-weight: 600; } label.f span { color: var(--muted); font-weight: 500; }
+label.f { display: flex; flex-direction: column; gap: 4px; font-size: 13px; font-weight: 600; }
+label.f > input, label.f > select, label.f > textarea { order: 2; }
+label.f > span { order: 3; color: var(--muted); font-weight: 500; font-size: 12px; }
 .formgrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
 .check { display: flex; gap: 10px; padding: 9px 0; border-bottom: 1px solid var(--line); }
 .check:last-child { border-bottom: 0; } .check .i { width: 22px; text-align: center; }
@@ -108,31 +112,41 @@ label.f { display: grid; gap: 4px; font-size: 13px; font-weight: 600; } label.f 
 <body>
 <nav class="side">
   <div class="brand"><div class="mark">QA</div>QA Pilot Hub</div>
-  <a href="#/" data-nav="overview">Overview <span class="count" id="waitCount" hidden></span></a>
-  <a href="#/stories" data-nav="stories">Stories</a>
-  <a href="#/runs" data-nav="runs">Test runs</a>
-  <a href="#/suites" data-nav="suites">Suites</a>
-  <a href="#/setup" data-nav="setup">Setup</a>
-  <div class="foot"><span class="dot" id="liveDot"></span><span id="liveTxt">connecting…</span><div id="projName" class="mono" style="margin-top:6px"></div></div>
+  <a href="#/projects" data-nav="projects">All projects</a>
+  <div class="projhead" id="projHead" hidden><div class="muted" style="font-size:11px;text-transform:uppercase;letter-spacing:.5px">Project</div><div id="projTitle"></div></div>
+  <a href="#/" data-nav="overview" class="pnav">Overview <span class="count" id="waitCount" hidden></span></a>
+  <a href="#/stories" data-nav="stories" class="pnav">Stories</a>
+  <a href="#/runs" data-nav="runs" class="pnav">Test runs</a>
+  <a href="#/suites" data-nav="suites" class="pnav">Suites</a>
+  <a href="#/setup" data-nav="setup" class="pnav">Setup</a>
+  <div class="foot"><span class="dot" id="liveDot"></span><span id="liveTxt">connecting…</span><div id="claudeLine" style="margin-top:6px"></div></div>
 </nav>
 <main id="app"><div class="empty">Loading…</div></main>
 <script>
 'use strict';
 const TOKEN = '__HUB_TOKEN__';
 const $app = document.getElementById('app');
-let OV = null;               // last /api/overview
+let PID = localStorage.getItem('qaPilotProject') || null; // current project id
+let PROJECTS = null;         // last /api/projects
+let OV = null;               // last project overview
 let STORY = null;            // last story view
 let view = { name: 'overview' };
 let selStage = null;         // selected stage tab on the story page
 const draft = { answers: {}, pick: null, jira: {}, spec: null };
 
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const fileUrl = (p) => `/files?p=${encodeURIComponent(p)}&t=${TOKEN}`;
+const fileUrl = (p) => `/files?pid=${encodeURIComponent(PID)}&p=${encodeURIComponent(p)}&t=${TOKEN}`;
 const fmtDate = (s) => (s ? new Date(s).toLocaleString() : '—');
+const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 const money = (n) => `$${(Number(n) || 0).toFixed(2)}`;
 const STATUS_TXT = { pending: 'Not started', running: 'Running', waiting: 'Needs you', done: 'Done', failed: 'Failed', skipped: 'Skipped' };
 
+const GLOBAL_API = /^\/api\/(projects|claude|update|launcher|global-tasks)(\/|$|\?)/;
 async function api(path, { method = 'GET', body } = {}) {
+  if (path.startsWith('/api/') && !GLOBAL_API.test(path)) {
+    if (!PID) throw new Error('open a project first');
+    path = `/api/p/${encodeURIComponent(PID)}${path.slice(4)}`;
+  }
   const r = await fetch(path, { method, headers: { 'X-Hub-Token': TOKEN, ...(body ? { 'Content-Type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined });
   let data = null; try { data = await r.json(); } catch { /* empty */ }
   if (!r.ok) throw new Error((data && data.error) || `HTTP ${r.status}`);
@@ -155,6 +169,9 @@ function connect() {
   es.onerror = () => { document.getElementById('liveDot').className = 'dot off'; document.getElementById('liveTxt').textContent = 'reconnecting…'; };
   es.onmessage = (m) => {
     const ev = JSON.parse(m.data);
+    if (ev.type === 'hello') return;
+    if (ev.pid && ev.pid !== PID) { if (view.name === 'projects') { clearTimeout(refreshTimer); refreshTimer = setTimeout(refresh, 400); } return; }
+    if (ev.type === 'task' || ev.type === 'bugs-log') { appendTaskLog(ev); return; }
     if (ev.type === 'log' && STORY && ev.key === STORY.key) {
       (STORY.logs[ev.stage] = STORY.logs[ev.stage] || []).push(ev.line);
       if ((selStage || currentStage(STORY)) === ev.stage) appendLog(ev.line);
@@ -168,20 +185,38 @@ function connect() {
 // ── routing ────────────────────────────────────────────────────────────────
 function route() {
   const h = location.hash.replace(/^#\/?/, '');
-  const [a, b] = h.split('/');
-  if (a === 'story' && b) { if (!view.key || view.key !== decodeURIComponent(b)) { selStage = null; Object.assign(draft, { answers: {}, pick: null, jira: {}, spec: null }); } view = { name: 'story', key: decodeURIComponent(b) }; }
+  let [a, b, c] = h.split('/');
+  if (a === 'p' && b) { setProject(decodeURIComponent(b)); location.replace('#/' + (c || '')); return; }
+  if (!PID && a !== 'projects') { location.replace('#/projects'); return; }
+  if (a === 'run' && b) { view = { name: 'run', runId: decodeURIComponent(b) }; bugDraft = {}; }
+  else if (a === 'story' && b) { if (!view.key || view.key !== decodeURIComponent(b)) { selStage = null; Object.assign(draft, { answers: {}, pick: null, jira: {}, spec: null }); } view = { name: 'story', key: decodeURIComponent(b) }; }
   else view = { name: a || 'overview' };
-  document.querySelectorAll('nav.side a').forEach((x) => x.classList.toggle('on', x.dataset.nav === (view.name === 'story' ? 'stories' : view.name)));
+  const navName = { story: 'stories', run: 'runs' }[view.name] || view.name;
+  document.querySelectorAll('nav.side a').forEach((x) => x.classList.toggle('on', x.dataset.nav === navName));
+  document.querySelectorAll('nav.side .pnav').forEach((x) => { x.hidden = view.name === 'projects' || !PID; });
   refresh();
 }
 window.addEventListener('hashchange', route);
 
+function setProject(id) { JIRA_TEST = null; PID = id; localStorage.setItem('qaPilotProject', id); OV = null; STORY = null; searchResults = null; }
 async function refresh() {
   try {
+    if (view.name === 'projects' || !PID) {
+      PROJECTS = await api('/api/projects');
+      if (!CLAUDE) api('/api/claude').then((c) => { CLAUDE = c; claudeLine(); render(); }).catch(() => {});
+      document.getElementById('projHead').hidden = true;
+      render(); return;
+    }
     OV = await api('/api/overview');
     if (view.name === 'story') STORY = await api(`/api/stories/${encodeURIComponent(view.key)}`);
-  } catch (e) { $app.innerHTML = `<div class="banner bad">${esc(e.message)}</div>`; return; }
-  document.getElementById('projName').textContent = OV.setup.projectName;
+    if (view.name === 'run') RUN = await api(`/api/runs/${encodeURIComponent(view.runId)}`);
+    if (view.name === 'setup') SETUP = await api('/api/setup');
+  } catch (e) {
+    if (/unknown project/.test(e.message)) { PID = null; localStorage.removeItem('qaPilotProject'); location.hash = '#/projects'; return; }
+    $app.innerHTML = `<div class="banner bad">${esc(e.message)}</div>`; return;
+  }
+  document.getElementById('projHead').hidden = false;
+  document.getElementById('projTitle').textContent = OV.setup.projectName;
   const waiting = OV.stories.filter((s) => Object.values(s.stages).includes('waiting')).length;
   const wc = document.getElementById('waitCount'); wc.hidden = !waiting; wc.textContent = waiting;
   render();
@@ -195,7 +230,7 @@ function render() {
     return;
   }
   const keepScroll = window.scrollY;
-  ({ overview: renderOverview, stories: renderStories, story: renderStory, runs: renderRuns, suites: renderSuites, setup: renderSetup }[view.name] || renderOverview)();
+  ({ projects: renderProjects, overview: renderOverview, stories: renderStories, story: renderStory, runs: renderRuns, run: renderRun, suites: renderSuites, setup: renderSetup }[view.name] || renderOverview)();
   window.scrollTo(0, keepScroll);
 }
 
@@ -388,7 +423,7 @@ function stagePanel(stage, s) {
         <div class="row"><select id="runMode"><option value="parallel" ${OV.settings.runMode === 'parallel' ? 'selected' : ''}>Parallel — one browser per spec</option><option value="sequential" ${OV.settings.runMode === 'sequential' ? 'selected' : ''}>Sequential — one browser</option></select>
         ${s.suiteOnly ? `<button class="btn primary" id="runBtn" ${s.running ? 'disabled' : ''}>Run again</button>` : `<button class="btn primary" id="runBtn" ${s.running || s.stages.spec.status !== 'done' ? 'disabled' : ''}>${r.status === 'done' ? 'Run again' : 'Run tests'}</button>`}${costNote()}</div>
         ${r.status === 'done' && r.runDir ? `<div class="banner ok" style="margin-top:14px"><div class="row spread"><div><b>Run finished</b> · <span class="mono">${esc(r.runDir)}</span></div>${countsBar(r.summary)}</div>
-          <div class="row" style="margin-top:8px"><a class="btn small primary" target="_blank" href="${fileUrl(r.runDir + '/extent-report.html')}">Open report dashboard ↗</a><a class="btn small" target="_blank" href="${fileUrl(r.runDir + '/report.md')}">report.md</a><a class="btn small" href="#/runs">All runs</a></div></div>` : ''}</div>`;
+          <div class="row" style="margin-top:8px"><a class="btn small primary" target="_blank" href="${fileUrl(r.runDir + '/extent-report.html')}">Open report dashboard ↗</a><a class="btn small" target="_blank" href="${fileUrl(r.runDir + '/report.md')}">report.md</a><a class="btn small" href="#/run/${encodeURIComponent(r.runDir.split('/').pop())}">Run page · file bugs</a></div></div>` : ''}</div>`;
     }
   }
   return '';
@@ -551,16 +586,39 @@ function wireStage(stage, s) {
 function runsTable(runs) {
   if (!runs.length) return '<div class="empty">No test runs yet.</div>';
   return `<table><thead><tr><th>Run</th><th>When</th><th>Env</th><th>Result</th><th>Defects</th><th></th></tr></thead><tbody>${runs.map((r) => `
-    <tr><td><b>${esc(r.title)}</b><div class="mono muted">${esc(r.id)}</div></td><td>${esc(fmtDate(r.startedAt))}${r.durationMs ? `<div class="muted">${Math.round(r.durationMs / 1000)} s</div>` : ''}</td><td>${esc(r.environment || '—')}</td>
+    <tr class="click" onclick="if(!event.target.closest('a'))location.hash='#/run/${encodeURIComponent(r.id)}'"><td><b>${esc(r.title)}</b><div class="mono muted">${esc(r.id)}</div></td><td>${esc(fmtDate(r.startedAt))}${r.durationMs ? `<div class="muted">${Math.round(r.durationMs / 1000)} s</div>` : ''}</td><td>${esc(r.environment || '—')}</td>
     <td>${countsBar(r.summary)}</td><td>${r.defects.length ? r.defects.map((d) => `<div><span class="pill ${d.severity === 'Critical' || d.severity === 'High' ? 'failed' : d.severity === 'Medium' ? 'warn' : ''}">${esc(d.severity)}</span> ${esc(d.title)}</div>`).join('') : '<span class="muted">none</span>'}</td>
-    <td style="text-align:right;white-space:nowrap">${r.report ? `<a class="btn small primary" target="_blank" href="${fileUrl(r.report)}">Dashboard ↗</a>` : ''} ${r.markdown ? `<a class="btn small" target="_blank" href="${fileUrl(r.markdown)}">Report</a>` : ''}</td></tr>`).join('')}</tbody></table>`;
+    <td style="text-align:right;white-space:nowrap">${r.report ? `<a class="btn small" target="_blank" href="${fileUrl(r.report)}">Dashboard ↗</a>` : ''} <a class="btn small primary" href="#/run/${encodeURIComponent(r.id)}">Open</a></td></tr>`).join('')}</tbody></table>`;
+}
+function trendChart(runs) {
+  const pts = runs.slice(0, 20).reverse().filter((r) => r.summary).map((r) => {
+    const s = r.summary; const t = (s.passed || 0) + (s.failed || 0) + (s.flaky || 0);
+    return { id: r.id, rate: t ? ((s.passed || 0) + (s.flaky || 0)) / t : null, d: r.defects.length };
+  }).filter((p) => p.rate !== null);
+  if (pts.length < 2) return '<p class="muted">The trend appears after two runs.</p>';
+  const W = 560, H = 120, x = (i) => 44 + (i * (W - 64)) / (pts.length - 1), y = (v) => 10 + (1 - v) * (H - 30);
+  return `<svg viewBox="0 0 ${W} ${H}" width="100%" height="${H}" role="img" aria-label="Pass rate over the last ${pts.length} runs">
+    ${[0, 0.5, 1].map((v) => `<line x1="40" x2="${W - 20}" y1="${y(v)}" y2="${y(v)}" stroke="var(--line)"/><text x="0" y="${y(v) + 4}" font-size="10" fill="var(--muted)">${v * 100}%</text>`).join('')}
+    <polyline fill="none" stroke="var(--accent)" stroke-width="2" points="${pts.map((p, i) => `${x(i)},${y(p.rate)}`).join(' ')}"/>
+    ${pts.map((p, i) => `<circle cx="${x(i)}" cy="${y(p.rate)}" r="4" fill="${p.rate === 1 ? 'var(--ok)' : 'var(--accent)'}"><title>${esc(p.id)}: ${Math.round(p.rate * 100)}% passed, ${p.d} defects</title></circle>`).join('')}</svg>`;
+}
+function flakyList(runs) {
+  const by = new Map();
+  for (const r of runs.slice(0, 20)) for (const c of r.cases || []) {
+    const k = `${c.spec || ''}#${c.name}`; if (!by.has(k)) by.set(k, { name: c.name, spec: c.spec, results: [] });
+    by.get(k).results.push(c.status);
+  }
+  const unstable = [...by.values()].filter((x) => x.results.includes('flaky') || (x.results.some((s) => s === 'passed') && x.results.some((s) => s === 'failed')));
+  if (!unstable.length) return '<p class="muted">No scenario has flipped between pass and fail recently.</p>';
+  return `<table><tbody>${unstable.map((x) => `<tr><td>${esc(x.name)}<div class="mono muted" style="font-size:11px">${esc(x.spec || '')}</div></td><td>${x.results.slice(0, 10).map((s) => `<span class="pill ${s === 'passed' ? 'done' : s === 'failed' ? 'failed' : 'warn'}" style="padding:0 6px">${s === 'passed' ? '✓' : s === 'failed' ? '✗' : '~'}</span>`).join(' ')}</td></tr>`).join('')}</tbody></table>`;
 }
 function renderRuns() {
   const all = OV.runs;
   const by = all.reduce((a, r) => { const s = r.summary || {}; a.p += s.passed || 0; a.f += s.failed || 0; a.b += s.blocked || 0; a.d += r.defects.length; return a; }, { p: 0, f: 0, b: 0, d: 0 });
-  $app.innerHTML = `<h1>Test runs</h1><p class="sub">Every run in <span class="mono">executions/</span>, from its run-summary.json.</p>
+  $app.innerHTML = `<h1>Test runs</h1><p class="sub">Every run in <span class="mono">executions/</span>. Open a run to re-run its failures or file its defects on Jira.</p>
     <div class="grid kpis"><div class="card kpi"><div class="v">${all.length}</div><div class="l">Runs</div></div><div class="card kpi"><div class="v" style="color:var(--ok)">${by.p}</div><div class="l">Scenarios passed</div></div>
     <div class="card kpi"><div class="v" style="color:var(--bad)">${by.f}</div><div class="l">Failed</div></div><div class="card kpi"><div class="v" style="color:var(--warn)">${by.b}</div><div class="l">Blocked</div></div><div class="card kpi"><div class="v">${by.d}</div><div class="l">Defects</div></div></div>
+    <div class="split" style="margin-bottom:14px"><div class="card"><h2>Pass rate · last runs</h2>${trendChart(all)}</div><div class="card"><h2>Unstable scenarios</h2>${flakyList(all)}</div></div>
     <div class="card">${runsTable(all)}</div>`;
 }
 
@@ -576,39 +634,211 @@ function renderSuites() {
   }; });
 }
 
-// ── Setup ──────────────────────────────────────────────────────────────────
-function renderSetup() {
-  const s = OV.setup; const st = OV.settings;
-  const ck = (ok, title, fix) => `<div class="check"><div class="i">${ok ? '✅' : '⚠️'}</div><div><b>${title}</b>${ok ? '' : `<div class="muted">${fix}</div>`}</div></div>`;
-  const cl = s.claude;
-  $app.innerHTML = `<h1>Setup</h1><p class="sub">What the hub needs, and how background runs behave.</p>
-    <div class="split"><div class="card"><h2>Checklist</h2>
-      ${ck(s.initialized, 'Project initialised', 'Run <span class="mono">/qa-pilot:init-test</span> in Claude Code once in this folder.')}
-      ${ck(s.jira.configured, `Jira site and project${s.jira.configured ? ` — ${esc(s.jira.project)} on ${esc(s.jira.site)}` : ''}`, 'Add a <span class="mono">jira</span> block (site, project) to config/project.json — the init-test wizard writes it.')}
-      ${ck(s.jira.email && s.jira.token, 'Jira credentials in .env', 'Add JIRA_EMAIL and JIRA_API_TOKEN to <span class="mono">.env</span> yourself. The hub only checks they exist; it never reads them out.')}
-      ${ck(s.playwright, 'Browser driver installed', 'Run <span class="mono">npm install -D @playwright/cli && npx playwright-cli install-browser chromium</span>.')}
-      ${ck(s.conventions, 'Test conventions (optional)', 'Add <span class="mono">.agentex/test-template.md</span> for persona, feature names and setup steps.')}
-      ${ck(s.permissions, 'Claude Code permissions (recommended)', 'Copy the permissions block from the plugin\'s settings.example.json into <span class="mono">.claude/settings.json</span>.')}
-      <div class="check"><div class="i">${cl ? (cl.ok ? '✅' : '❌') : '❔'}</div><div style="flex:1"><b>Claude connection</b>
-        <div class="muted">${cl ? (cl.ok ? `Working · checked ${esc(fmtDate(cl.checkedAt))}` : esc(cl.error)) : 'Background stages use your own Claude Code login. Check it once.'}</div>
-        ${cl && !cl.ok ? '<div class="muted">Fix: in a terminal run <span class="mono">claude</span>, then <span class="mono">/login</span> with your Claude subscription, or add API credits.</div>' : ''}</div>
-        <button class="btn small" id="ckBtn">Check (~$0.01)</button></div>
+// ── shared: task logs, Claude line ─────────────────────────────────────────
+let CLAUDE = null, RUN = null, SETUP = null, bugDraft = {}, JIRA_TEST = null;
+function claudeLine() {
+  const el = document.getElementById('claudeLine'); if (!el || !CLAUDE) return;
+  const a = CLAUDE.auth || {};
+  el.innerHTML = a.loggedIn ? `Claude: <b>${esc(a.plan ? `${a.plan} plan` : a.method || 'signed in')}</b>` : '<span style="color:var(--bad)">Claude: not signed in</span>';
+}
+function appendTaskLog(ev) {
+  const id = ev.type === 'bugs-log' ? 'bugLog' : `tlog-${String(ev.task).startsWith('update-') ? 'update' : ev.task}`;
+  const lg = document.getElementById(id);
+  if (lg) {
+    lg.hidden = false;
+    if (lg.querySelector('.muted')) lg.innerHTML = '';
+    const d = document.createElement('div'); d.className = `ln${/✖|⚠/.test(ev.line) ? ' err' : /✔/.test(ev.line) ? ' ok' : ''}`; d.innerHTML = linkify(esc(ev.line));
+    lg.appendChild(d); lg.scrollTop = lg.scrollHeight;
+  }
+}
+const linkify = (h) => h.replace(/(https:\/\/[^\s<]+)/g, '<a href="$1" target="_blank" rel="noreferrer" style="color:#9cc3ff">$1</a>');
+function taskBox(name, t, title) {
+  const lines = (t && t.lines) || [];
+  return `<div class="log" id="tlog-${name}" style="height:170px;margin-top:8px" aria-label="${esc(title || name)}"${lines.length ? '' : ' hidden'}>${lines.length ? lines.map((l) => `<div class="ln${/✖|⚠/.test(l) ? ' err' : /✔/.test(l) ? ' ok' : ''}">${linkify(esc(l))}</div>`).join('') : '<span class="muted">Nothing yet.</span>'}</div>`;
+}
+const tstat = (t) => (t ? `<span class="pill ${t.status === 'done' ? 'done' : t.status === 'failed' ? 'failed' : 'running'}">${esc(t.status)}</span>` : '');
+
+// ── Projects home ───────────────────────────────────────────────────────────
+function renderProjects() {
+  const list = PROJECTS.projects;
+  const a = (CLAUDE && CLAUDE.auth) || null;
+  const gt = PROJECTS.globalTasks || {};
+  $app.innerHTML = `<h1>Projects</h1><p class="sub">Every QA project on this computer. Open one, or start a new one.</p>
+    <div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(300px,1fr));margin-bottom:14px">
+      ${list.map((p) => `<div class="card" style="cursor:pointer" onclick="openProject('${esc(p.id)}')">
+        <div class="row spread"><h2 style="margin:0">${esc(p.name)}</h2>${p.ready ? '<span class="pill done">Ready</span>' : p.initialized ? '<span class="pill waiting">Finish setup</span>' : '<span class="pill">New</span>'}</div>
+        <div class="mono muted" style="font-size:11.5px;margin:4px 0 10px;word-break:break-all">${esc(p.path)}</div>
+        <div class="row" style="gap:16px;font-size:13px"><span><b>${p.stories}</b> stories</span><span${p.waiting ? ' style="color:var(--wait)"' : ''}><b>${p.waiting}</b> waiting</span><span><b>${p.runs}</b> runs</span></div>
+        ${p.jira ? `<div class="muted" style="font-size:12px;margin-top:6px">Jira ${esc(p.jira)}</div>` : ''}
+        ${p.lastRun ? `<div style="margin-top:8px">${countsBar(p.lastRun.summary)}</div>` : ''}
+      </div>`).join('')}
+      <div class="card" style="border-style:dashed"><h2>New project</h2>
+        <p class="muted" style="margin-top:0">A folder for one app's tests. The hub creates it, sets up git and the starter files.</p>
+        <form id="newProj" class="grid" style="gap:8px"><input type="text" id="npPath" value="${esc(PROJECTS.home)}/QA/my-app" aria-label="New project folder">
+        <div class="row"><button class="btn primary">Create project</button><button class="btn" type="button" id="addExisting">Add existing folder</button></div></form>
+      </div>
     </div>
-    <div class="card"><h2>Background runs</h2><form id="setForm" class="grid">
-      <label class="f">Model<span>for gap review, case drafting and test runs</span><select name="model">${['sonnet', 'opus', 'haiku', ''].map((m) => `<option value="${m}" ${st.model === m ? 'selected' : ''}>${m || 'your default'}</option>`).join('')}</select></label>
-      <label class="f">Budget per stage (USD)<span>a stage stops when it reaches this</span><input type="number" step="0.5" min="0.5" max="100" name="maxBudgetUsd" value="${esc(st.maxBudgetUsd)}"></label>
-      <label class="f">Default target URL<input type="url" name="targetUrl" value="${esc(st.targetUrl)}" placeholder="https://your-app.example.com"></label>
-      <label class="f">Default environment<select name="environment"><option value="">project default (${esc(s.defaultEnvironment || 'none')})</option>${s.environments.map((e) => `<option ${st.environment === e ? 'selected' : ''}>${esc(e)}</option>`).join('')}</select></label>
-      <label class="f">Default run mode<select name="runMode"><option value="parallel" ${st.runMode === 'parallel' ? 'selected' : ''}>Parallel</option><option value="sequential" ${st.runMode === 'sequential' ? 'selected' : ''}>Sequential</option></select></label>
-      <div><button class="btn primary">Save settings</button></div></form></div></div>`;
-  document.getElementById('ckBtn').onclick = async (e) => { e.target.disabled = true; e.target.textContent = 'Checking…'; await act(() => api('/api/setup/check-claude', { method: 'POST' })); };
-  document.getElementById('setForm').onsubmit = async (e) => {
-    e.preventDefault(); const f = new FormData(e.target);
-    await act(() => api('/api/settings', { method: 'PUT', body: Object.fromEntries(f.entries()) }), 'Settings saved');
+    <div class="split">
+      <div class="card"><h2>Claude account</h2>
+        ${a ? (a.loggedIn ? `<div class="banner ok">Signed in${a.email ? ` as <b>${esc(a.email)}</b>` : ''} · ${esc(a.plan ? `${a.plan} plan` : a.method || '')}${a.apiKeySource ? ` · key from ${esc(a.apiKeySource)}` : ''}</div>` : `<div class="banner warn">Background steps need Claude Code to be signed in.</div>`) : '<p class="muted">Checking…</p>'}
+        <div class="row"><button class="btn${a && !a.loggedIn ? ' primary' : ''}" id="loginBtn">${a && a.loggedIn ? 'Sign in again' : 'Sign in with your Claude plan'}</button><button class="btn" id="ckBtn">Test a call (~$0.01)</button></div>
+        ${CLAUDE && CLAUDE.check ? `<p class="${CLAUDE.check.ok ? '' : 'muted'}" style="margin:8px 0 0">${CLAUDE.check.ok ? '✅ Last test call worked.' : `❌ ${esc(CLAUDE.check.error)}`}</p>` : ''}
+        ${taskBox('claude-login', gt['claude-login'], 'Sign-in output')}
+      </div>
+      <div class="card"><h2>QA Pilot</h2>
+        <div class="row"><button class="btn" id="updCheck">Check for updates</button><button class="btn" id="updPull">Update now</button><button class="btn" id="launcherBtn">Add desktop launcher</button></div>
+        <p class="muted" style="font-size:12.5px">After an update, close and reopen the hub to use the new version. The desktop launcher opens the hub with a double-click — no terminal needed.</p>
+        ${taskBox('update', gt['update-pull'] || gt['update-check'], 'Update output')}
+      </div>
+    </div>`;
+  const add = async (create) => {
+    const path = document.getElementById('npPath').value.trim();
+    const r = await act(() => api('/api/projects', { method: 'POST', body: { path, create } }), create ? 'Project created' : 'Project added');
+    if (r) { openProject(r.id, r.summary && r.summary.initialized ? '' : 'setup'); }
   };
+  document.getElementById('newProj').onsubmit = (e) => { e.preventDefault(); add(true); };
+  document.getElementById('addExisting').onclick = () => add(false);
+  document.getElementById('loginBtn').onclick = () => act(() => api('/api/claude/login', { method: 'POST' }), 'A browser window opens for sign-in');
+  document.getElementById('ckBtn').onclick = async (e) => { e.target.disabled = true; e.target.textContent = 'Testing…'; const r = await act(() => api('/api/claude/check', { method: 'POST' })); if (r) CLAUDE = { auth: r.auth, check: r }; claudeLine(); render(); };
+  document.getElementById('updCheck').onclick = () => act(() => api('/api/update/check', { method: 'POST' }), 'Checking for updates');
+  document.getElementById('updPull').onclick = () => { if (confirm('Update QA Pilot to the latest version now?')) act(() => api('/api/update/pull', { method: 'POST' }), 'Updating'); };
+  document.getElementById('launcherBtn').onclick = async () => { const r = await act(() => api('/api/launcher', { method: 'POST' })); if (r) toast(`Launcher saved: ${r.file}`); };
+}
+function openProject(id, sub = '') { setProject(id); location.hash = `#/${sub}`; }
+
+// ── Run detail: results, re-run failed, file bugs ───────────────────────────
+function renderRun() {
+  const v = RUN; const s = v.summary || {};
+  const cases = s.testCases || [];
+  const failed = cases.filter((t) => ['failed', 'blocked', 'flaky'].includes(t.status));
+  const drafts = v.drafts || [];
+  const plan = v.plan;
+  $app.innerHTML = `<div class="row spread"><div><h1>${esc(s.title || v.runId)}</h1><p class="sub" style="margin:0"><span class="mono">${esc(v.runId)}</span>${s.run && s.run.environment ? ` · ${esc(s.run.environment)}` : ''}</p></div>
+      <div class="row"><a class="btn primary" target="_blank" href="${fileUrl(`executions/${v.runId}/extent-report.html`)}">Report dashboard ↗</a>${failed.length ? `<button class="btn" id="rerunBtn">Re-run ${failed.length} failed</button>` : ''}</div></div>
+    <div class="card" style="margin:16px 0"><div class="row spread"><h2>Results</h2>${countsBar(s.summary)}</div>
+      <table><thead><tr><th>Scenario</th><th>Status</th><th>Spec</th></tr></thead><tbody>${cases.map((t) => `<tr><td>${esc(t.name)}</td><td><span class="pill ${t.status === 'passed' ? 'done' : t.status === 'failed' ? 'failed' : t.status === 'warning' ? 'warn' : ''}">${esc(t.status)}</span></td><td class="mono muted" style="font-size:12px">${esc(t.spec || '')}</td></tr>`).join('') || '<tr><td colspan="3" class="muted">No scenario data.</td></tr>'}</tbody></table></div>
+    <div class="stage-body"><div>
+      <div class="card"><div class="row spread"><h2>File defects on Jira</h2>${v.defects.length ? `<button class="btn ${drafts.length ? '' : 'primary'}" id="draftBtn" ${v.running || v.status === 'drafting' ? 'disabled' : ''}>${drafts.length ? 'Draft again' : `Draft ${plural(v.defects.length, 'bug report')}`}</button>` : ''}</div>
+        ${!v.defects.length ? '<p class="muted">This run found no defects.</p>' : !drafts.length ? `<p class="muted">${plural(v.defects.length, 'defect')} found. Claude drafts a Jira bug for each from the run's report and screenshots (no tools, nothing written). You review them before anything is filed.</p><ul>${v.defects.map((d) => `<li><span class="pill ${/high|critical/i.test(d.severity) ? 'failed' : /medium/i.test(d.severity) ? 'warn' : ''}">${esc(d.severity)}</span> ${esc(d.title)}</li>`).join('')}</ul>` : ''}
+        ${v.status === 'failed' ? `<div class="banner bad">${esc(v.error)}</div>` : ''}
+        ${drafts.map((d) => bugCard(d, v)).join('')}
+        ${drafts.length ? `<div class="row" style="margin-top:10px"><button class="btn primary" id="bugValBtn">Validate ${plural(drafts.filter((d) => d.include).length, 'bug')} (dry run)</button></div>` : ''}
+        ${plan ? bugPlan(plan, v) : ''}
+      </div></div>
+      <div><b>Activity</b><div class="log" id="bugLog" style="margin-top:6px">${(v.log || []).length ? v.log.map((l) => `<div class="ln${/✖|⚠/.test(l) ? ' err' : /✔/.test(l) ? ' ok' : ''}">${esc(l)}</div>`).join('') : '<span class="muted">Nothing yet.</span>'}</div></div></div>`;
+  wireRun(v);
+}
+function bugCard(d, v) {
+  const f = (k) => (bugDraft[d.n] && bugDraft[d.n][k] !== undefined ? bugDraft[d.n][k] : d[k]);
+  return `<details class="case" ${d.include ? 'open' : ''}><summary><input type="checkbox" data-inc="${d.n}" ${d.include ? 'checked' : ''} onclick="event.stopPropagation()"><span style="flex:1"><b>${esc(f('title'))}</b></span><span class="pill">${esc(f('priority'))}</span></summary>
+    <div class="body" style="padding-left:12px"><form class="formgrid" data-bug="${d.n}">
+      <label class="f" style="grid-column:1/-1">Title<input type="text" name="title" value="${esc(f('title'))}"></label>
+      <label class="f">Story to link to<span>Jira key</span><input type="text" name="parentStoryId" value="${esc(f('parentStoryId'))}" placeholder="PROJ-123"></label>
+      <label class="f">Priority<select name="priority">${['Highest', 'High', 'Medium', 'Low', 'Lowest'].map((p) => `<option ${f('priority') === p ? 'selected' : ''}>${p}</option>`).join('')}</select></label>
+      <label class="f">Severity<span>your Jira's values, e.g. Major</span><input type="text" name="severity" list="sevList" value="${esc(f('severity'))}"><datalist id="sevList">${['Critical', 'Major', 'High', 'Medium', 'Minor', 'Low'].map((x) => `<option value="${x}">`).join('')}</datalist></label>
+      <label class="f">Assignee email<input type="text" name="assignedTo" value="${esc(f('assignedTo'))}"></label>
+      <label class="f">Link type<span>e.g. Relates</span><input type="text" name="linkType" value="${esc(f('linkType'))}"></label>
+      <label class="f" style="grid-column:1/-1">Summary<textarea name="summary">${esc(f('summary'))}</textarea></label>
+      <label class="f" style="grid-column:1/-1">Steps to reproduce<span>one per line</span><textarea name="steps" rows="4">${esc((Array.isArray(f('steps')) ? f('steps') : String(f('steps')).split('\n')).join('\n'))}</textarea></label>
+      <label class="f">Expected<textarea name="expected">${esc(f('expected'))}</textarea></label>
+      <label class="f">Actual<textarea name="actual">${esc(f('actual'))}</textarea></label>
+      <div style="grid-column:1/-1"><b style="font-size:13px">Screenshots</b> ${d.attachments.length ? d.attachments.map((a) => `<a target="_blank" href="${fileUrl(a)}" class="chip">${esc(a.split('/').pop())}</a>`).join(' ') : '<span class="muted">none — filed without screenshots</span>'}</div>
+      <div><button class="btn small" type="submit">Save changes</button></div></form></div></details>`;
+}
+function bugPlan(plan, v) {
+  const filed = v.filed || [];
+  if (filed.length) return `<div class="banner ${filed.every((x) => x.ok) ? 'ok' : 'bad'}" style="margin-top:12px"><b>${filed.filter((x) => x.ok).length} of ${plural(filed.length, 'bug')} filed.</b><ul style="margin:6px 0 0">${filed.map((x) => `<li>${x.ok ? `<a target="_blank" rel="noreferrer" href="${esc(x.url || '#')}" class="mono">${esc(x.key)}</a>` : '✖'} ${esc(x.title || '')}${x.error ? ` — ${esc(x.error)}` : ''}</li>`).join('')}</ul></div>`;
+  if (!plan.ok) return `<div class="banner warn" style="margin-top:12px"><b>The dry run needs your input:</b><ul style="margin:6px 0 0">${plan.bugs.filter((b) => !b.ok).map((b) => `<li><b>${esc(b.title)}</b>: ${(b.out.blocked || []).map((x) => esc(x.message || x.reason)).join('; ') || esc((b.out.error || {}).message || 'blocked')}</li>`).join('')}</ul></div>`;
+  return `<div class="card" style="margin-top:12px;background:var(--panel-2)"><h2>Approve the Jira write plan</h2><div class="banner info"><b>Nothing has been written yet.</b> Approving files ${plan.bugs.length === 1 ? 'this bug' : `these ${plan.bugs.length} bugs`} on ${esc((OV.setup.jira && OV.setup.jira.site) || 'Jira')}.</div>
+    ${plan.bugs.map((b) => `<div style="margin-bottom:8px"><b>${esc(b.title)}</b><ol style="margin:4px 0">${(b.out.plan || []).map((w) => `<li class="mono" style="font-size:12px">${esc(w.describe || w.step)}</li>`).join('')}</ol>${b.noScreenshots ? '<span class="muted" style="font-size:12px">Filed without screenshots.</span>' : ''}</div>`).join('')}
+    <button class="btn primary" id="bugFileBtn">Approve and file ${plural(plan.bugs.length, 'bug')} on Jira</button></div>`;
+}
+function wireRun(v) {
+  const rr = document.getElementById('rerunBtn');
+  if (rr) rr.onclick = async () => { const r = await act(() => api(`/api/runs/${encodeURIComponent(v.runId)}/rerun-failed`, { method: 'POST', body: {} }), 'Re-run started'); if (r) location.hash = `#/story/${encodeURIComponent(r.key)}`; };
+  const db = document.getElementById('draftBtn');
+  if (db) db.onclick = () => act(() => api(`/api/runs/${encodeURIComponent(v.runId)}/bugs/draft`, { method: 'POST', body: {} }), 'Drafting bugs');
+  document.querySelectorAll('[data-inc]').forEach((c) => { c.onchange = () => act(() => api(`/api/runs/${encodeURIComponent(v.runId)}/bugs/${c.dataset.inc}`, { method: 'PUT', body: { include: c.checked } })); });
+  document.querySelectorAll('form[data-bug]').forEach((f) => {
+    const n = f.dataset.bug;
+    f.oninput = () => { const o = Object.fromEntries(new FormData(f).entries()); o.steps = o.steps.split('\n'); bugDraft[n] = o; };
+    f.onsubmit = async (e) => { e.preventDefault(); const o = Object.fromEntries(new FormData(f).entries()); o.steps = o.steps.split('\n'); const r = await act(() => api(`/api/runs/${encodeURIComponent(v.runId)}/bugs/${n}`, { method: 'PUT', body: o }), 'Saved'); if (r) delete bugDraft[n]; };
+  });
+  const vb = document.getElementById('bugValBtn');
+  if (vb) vb.onclick = () => { if (Object.keys(bugDraft).length) { toast('Save your changes first', true); return; } act(() => api(`/api/runs/${encodeURIComponent(v.runId)}/bugs/validate`, { method: 'POST' })); };
+  const fb = document.getElementById('bugFileBtn');
+  if (fb) fb.onclick = () => { if (confirm(`File ${v.plan.bugs.length} bugs on Jira now?`)) act(() => api(`/api/runs/${encodeURIComponent(v.runId)}/bugs/file`, { method: 'POST', body: { approve: true, planHash: v.plan.hash } }), 'Bugs filed'); };
+}
+
+// ── Setup (per project) ────────────────────────────────────────────────────
+function renderSetup() {
+  const S = SETUP; const s = S.status; const q = S.quick; const st = OV.settings; const T = S.tasks || {};
+  const step = (n, ok, title, body) => `<div class="card" style="margin-bottom:12px"><div class="row spread"><h2 style="margin:0">${n}. ${title}</h2>${ok ? '<span class="pill done">Done</span>' : '<span class="pill waiting">To do</span>'}</div><div style="margin-top:10px">${body}</div></div>`;
+  const tbtn = (name, label, primary) => `<button class="btn ${primary ? 'primary' : ''}" data-task="${name}">${label}</button>`;
+  $app.innerHTML = `<h1>Setup</h1><p class="sub">Everything this project needs, in order. <span class="mono">${esc(s.projectRoot)}</span></p>
+    ${step(1, s.initialized && s.git, 'Create the project files', `<p class="muted" style="margin-top:0">Sets up git and the starter folders: test/, config/, environments/, integration/, executions/ and a keys-only .env.</p>
+      <div class="row">${tbtn('init', s.initialized ? 'Run again (never overwrites)' : 'Create project files', !s.initialized)}${s.git ? '' : tbtn('git', 'Only git init')}</div>${taskBox('init', T.init)}`)}
+    ${step(2, s.jira.configured && !!s.portalUrl, 'Project settings', `<form id="qs" class="formgrid">
+      <label class="f">Project name<input type="text" name="name" value="${esc(q.name)}"></label>
+      <label class="f">App URL<span>the site under test</span><input type="url" name="portalUrl" value="${esc(q.portalUrl)}" placeholder="https://your-app.example.com"></label>
+      <label class="f">Environment name<input type="text" name="defaultEnvironment" value="${esc(q.defaultEnvironment)}"></label>
+      <label class="f">Login mode<select name="loginMode"><option value="session" ${q.loginMode === 'session' ? 'selected' : ''}>Reuse the login (faster)</option><option value="fresh" ${q.loginMode === 'fresh' ? 'selected' : ''}>Log in every test</option></select></label>
+      <label class="f">Jira site<span>your-company (from your-company.atlassian.net)</span><input type="text" name="jira.site" value="${esc(q.jira.site)}"></label>
+      <label class="f">Jira project key<input type="text" name="jira.project" value="${esc(q.jira.project)}" placeholder="PROJ"></label>
+      <label class="f">Story issue type<span>default Story</span><input type="text" name="jira.storyType" value="${esc(q.jira.storyType)}" placeholder="Story"></label>
+      <label class="f">Acceptance criteria field<span>optional, e.g. customfield_10050</span><input type="text" name="jira.acceptanceCriteriaField" value="${esc(q.jira.acceptanceCriteriaField)}"></label>
+      <label class="f">Default assignee email<input type="text" name="jira.assignee" value="${esc(q.jira.assignee)}"></label>
+      <label class="f">Bug link type<span>e.g. Relates</span><input type="text" name="jira.bugLinkType" value="${esc(q.jira.bugLinkType)}"></label>
+      <div class="row" style="grid-column:1/-1"><button class="btn primary" ${s.initialized ? '' : 'disabled'}>Save settings</button><button class="btn" type="button" id="wizBtn" ${s.initialized ? '' : 'disabled'}>Open the full setup wizard ↗</button><span class="muted" style="font-size:12px">The wizard covers test users, more environments and the knowledge base.</span></div></form>
+      ${q.hasAzure && q.jira.site ? '<div class="banner warn" style="margin-top:10px">This project also has an Azure DevOps block — a project uses one tracker. Remove the azure block from config/project.json, or use the wizard\'s tracker question.</div>' : ''}`)}
+    ${step(3, s.jira.email && s.jira.token, 'Secrets', `<p class="muted" style="margin-top:0">Typed here, saved only to this project's <span class="mono">.env</span>. The hub never shows a saved value — only whether it is set.${s.envGitignored ? '' : ' <b style="color:var(--bad)">.env is not in .gitignore — run step 1 first.</b>'}</p>
+      <table><tbody>${S.secrets.map((x) => `<tr><td><b class="mono">${esc(x.name)}</b><div class="muted" style="font-size:12px">${esc(x.hint)}</div></td><td>${x.set ? '<span class="pill done">set</span>' : '<span class="pill waiting">not set</span>'}</td>
+        <td><form class="row" data-secret="${esc(x.name)}"><input type="password" autocomplete="new-password" placeholder="${x.set ? 'replace value' : 'value'}" style="width:220px"><button class="btn small">Save</button></form></td></tr>`).join('')}</tbody></table>
+      <div class="row" style="margin-top:10px"><button class="btn" id="jiraTest" ${s.jira.configured && s.jira.token ? '' : 'disabled'}>Test Jira connection</button><span id="jiraRes">${JIRA_TEST || ''}</span></div>`)}
+    ${step(4, s.playwright, 'Browser for tests', `<p class="muted" style="margin-top:0">Installs the test browser driver into this project (about 100 MB, once).</p>${tbtn('browser', s.playwright ? 'Reinstall' : 'Install browser', !s.playwright)}${taskBox('browser', T.browser)}`)}
+    ${step(5, s.permissions, 'Claude Code permissions', `<p class="muted" style="margin-top:0">Adds the plugin's recommended rules to <span class="mono">.claude/settings.json</span>: test commands allowed, secret files and app source protected.</p><button class="btn ${s.permissions ? '' : 'primary'}" id="permBtn">${s.permissions ? 'Applied — apply again' : 'Apply recommended permissions'}</button>`)}
+    ${step(6, !!(CLAUDE && CLAUDE.auth && CLAUDE.auth.loggedIn), 'Claude', `<p class="muted" style="margin-top:0">Background steps use your Claude Code login. Manage it on the <a href="#/projects">Projects</a> page.</p>
+      <form id="setForm" class="formgrid">
+      <label class="f">Model<select name="model">${['sonnet', 'opus', 'haiku', ''].map((m) => `<option value="${m}" ${st.model === m ? 'selected' : ''}>${m || 'your default'}</option>`).join('')}</select></label>
+      <label class="f">Budget per step (USD)<input type="number" step="0.5" min="0.5" max="100" name="maxBudgetUsd" value="${esc(st.maxBudgetUsd)}"></label>
+      <label class="f">Default target URL<input type="url" name="targetUrl" value="${esc(st.targetUrl)}" placeholder="${esc(s.portalUrl || 'https://your-app.example.com')}"></label>
+      <label class="f">Default run mode<select name="runMode"><option value="parallel" ${st.runMode === 'parallel' ? 'selected' : ''}>Parallel</option><option value="sequential" ${st.runMode === 'sequential' ? 'selected' : ''}>Sequential</option></select></label>
+      <div><button class="btn">Save</button></div></form>`)}
+    <div class="card"><div class="row spread"><div><h2 style="margin:0">Keep this project current</h2><p class="muted" style="margin:4px 0 0">After a QA Pilot update, migrate this project's files to the new conventions. Needs a clean git tree.</p></div>${tbtn('migrate', 'Migrate project files')}</div>${taskBox('migrate', T.migrate)}</div>`;
+  wireSetup();
+}
+function wireSetup() {
+  document.querySelectorAll('[data-task]').forEach((b) => { b.onclick = () => act(() => api(`/api/tasks/${b.dataset.task}`, { method: 'POST' }), 'Started'); });
+  const qs = document.getElementById('qs');
+  if (qs) qs.onsubmit = async (e) => {
+    e.preventDefault();
+    const o = { jira: {} };
+    for (const [k, v] of new FormData(qs).entries()) { if (k.startsWith('jira.')) o.jira[k.slice(5)] = v; else o[k] = v; }
+    await act(() => api('/api/quick-settings', { method: 'PUT', body: o }), 'Settings saved');
+  };
+  document.querySelectorAll('form[data-secret]').forEach((f) => { f.onsubmit = async (e) => {
+    e.preventDefault(); const inp = f.querySelector('input'); const value = inp.value;
+    if (!value) { toast('Type a value first', true); return; }
+    inp.value = '';
+    await act(() => api('/api/secrets', { method: 'PUT', body: { name: f.dataset.secret, value } }), `${f.dataset.secret} saved`);
+  }; });
+  const jt = document.getElementById('jiraTest');
+  if (jt) jt.onclick = async () => {
+    const out = document.getElementById('jiraRes'); out.textContent = 'Testing…';
+    try { const r = await api('/api/jira-test', { method: 'POST' }); JIRA_TEST = r.ok ? `<span style="color:var(--ok)">✅ Connected to ${esc(r.project)} — ${r.storyTypeFound ? `"${esc(r.storyType)}" issues found` : `<b>no "${esc(r.storyType)}" issue type</b> (types: ${esc(r.issueTypes.join(', '))})`}</span>` : `<span style="color:var(--bad)">❌ ${esc(r.error)}</span>`; }
+    catch (err) { JIRA_TEST = `<span style="color:var(--bad)">❌ ${esc(err.message)}</span>`; }
+    const o2 = document.getElementById('jiraRes'); if (o2) o2.innerHTML = JIRA_TEST;
+  };
+  const pb = document.getElementById('permBtn');
+  if (pb) pb.onclick = async () => { const r = await act(() => api('/api/permissions', { method: 'POST' })); if (r) toast(`${r.added} rules added to ${r.file}`); };
+  const wb = document.getElementById('wizBtn');
+  if (wb) wb.onclick = async () => { const w = window.open('', '_blank'); const r = await act(() => api('/api/wizard', { method: 'POST' })); if (r && w) w.location = r.url; else if (w) w.close(); };
+  const sf = document.getElementById('setForm');
+  if (sf) sf.onsubmit = async (e) => { e.preventDefault(); await act(() => api('/api/settings', { method: 'PUT', body: Object.fromEntries(new FormData(sf).entries()) }), 'Saved'); };
 }
 
 connect();
+api('/api/claude').then((c) => { CLAUDE = c; claudeLine(); }).catch(() => {});
 route();
 </script>
 </body>
