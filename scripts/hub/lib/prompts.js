@@ -60,7 +60,7 @@ const CASES_SCHEMA = {
     },
     uncovered: { type: 'array', items: { type: 'string' }, description: 'AC or gap ids no case covers, with the reason (e.g. "G3: unanswered").' },
   },
-  required: ['cases', 'uncovered'],
+  required: ['cases'],
 };
 
 const fence = (label, obj) => `<${label}>\n${typeof obj === 'string' ? obj : JSON.stringify(obj, null, 2)}\n</${label}>`;
@@ -84,7 +84,8 @@ function gapsPrompt({ context, conventions }) {
     '   - testability: an AC that cannot be observed; a UI story with no design link',
     '   - non-functional: accessibility, languages/RTL, responsive, security, performance — only when in scope',
     '3. For each gap write ONE question that would close it, with 2–4 likely answers as options when it is a choice.',
-    'Be specific to this story; no generic filler gaps. 3–12 gaps is typical. Return only the JSON.',
+    'Be specific to this story; no generic filler gaps. 3–12 gaps is typical.',
+    'Output shape: an object with "summary" (string), "acceptanceCriteria" (a JSON array of strings) and "gaps" (a JSON ARRAY of gap objects, never a string).',
   ].join('\n');
 }
 
@@ -106,7 +107,8 @@ function casesPrompt({ context, gaps, answers, conventions, integration, story }
     '- Use the user\'s answers as the truth where they refine the story.',
     '- A step may start with "api: <entry>" or "db: <entry>" ONLY for an entry listed in integration_catalog_entries; otherwise keep it a plain browser step.',
     '- Never put real personal data or credentials in steps; use values like qa.tester@example.com.',
-    `- Story key ${story}. Keep each case focused on one condition; 3–10 steps each. Return only the JSON.`,
+    `- Story key ${story}. Keep each case focused on one condition; 3–10 steps each.`,
+    'Output shape: an object whose "cases" is a JSON ARRAY of case objects (never a string), and "uncovered" an array of short strings (may be empty).',
   ].join('\n');
 }
 
