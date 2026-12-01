@@ -115,7 +115,8 @@ function req(base, method, p, { body, token } = {}) {
 
   const calls = [];
   const jira = fakeJira();
-  const hub = createHub({ port: 0, spawn: fakeSpawn(calls), fetch: jira, home: tmp('qa-pilot-fakehome-') });
+  const fakePrepare = (root) => ({ runDir: 'executions/execu_rerun', session: 'run-1-ab', sessionDir: 'executions/execu_rerun/browser-sessions/run-1-ab', drivers: ['browser'], environment: 'qc', portalUrl: null, userHandles: [], loginMode: 'fresh' });
+  const hub = createHub({ port: 0, spawn: fakeSpawn(calls), fetch: jira, home: tmp('qa-pilot-fakehome-'), prepareRun: fakePrepare });
   const base = new URL(await hub.listen()).origin;
   const T = hub.token;
   let PID;
@@ -261,8 +262,8 @@ function req(base, method, p, { body, token } = {}) {
   await test('re-run failed: only the failed specs, via a background run', async () => {
     const r = await req(base, 'POST', P(`/runs/${RUN}/rerun-failed`), { token: T, body: {} });
     assert.strictEqual(r.status, 202, r.text);
-    const call = await until(() => calls.find((c) => c.args[0] === '-p' && /Run ONLY these spec files/.test(c.args[1])));
-    assert.match(call.args[1], /test\/PROJ-9\/PROJ-9\.md/);
+    const call = await until(() => calls.find((c) => c.args[0] === '-p' && /QA Pilot, autonomously/.test(c.args[1])));
+    assert.match(call.args[1], /Specs to run, in order: test\/PROJ-9\/PROJ-9\.md/, 'only the failed spec, via the efficient run card');
   });
 
   await test('desktop launcher is written to the (fake) home and is executable', async () => {

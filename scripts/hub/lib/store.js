@@ -23,12 +23,27 @@ const STAGE_LABELS = {
 const KEY_RE = /^[A-Z][A-Z0-9_]*-\d+$/;
 const ARTIFACT_RE = /^[a-z][a-z0-9-]*$/;
 
+// Which model and effort each phase uses. Exact model IDs (an alias such as "sonnet" can
+// resolve to an older model in some Claude Code installs). Effort '' = the model's default.
+const PHASES = {
+  gaps: { label: 'Gap review', hint: 'finds what the story does not say — the hardest thinking in the flow', model: 'claude-opus-5-5', effort: 'high' },
+  cases: { label: 'Draft test cases', hint: 'structured cases from the ACs and your answers', model: 'claude-sonnet-5-5', effort: 'medium' },
+  run: { label: 'Run test cases', hint: 'many short browser steps plus a verdict on each', model: 'claude-sonnet-5-5', effort: 'medium' },
+  uicheck: { label: 'Design checks', hint: 'used instead of "Run" when a spec has ui-check: steps', model: 'claude-opus-5-5', effort: 'high' },
+  bugs: { label: 'Draft bug reports', hint: 'rewrites the run\'s findings; you review before filing', model: 'claude-haiku-5-5', effort: 'low' },
+  check: { label: 'Connection test', hint: 'only checks that sign-in works', model: 'claude-haiku-5-5', effort: 'low' },
+};
+const MODEL_CHOICES = ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-fable-5-2'];
+const EFFORTS = ['', 'low', 'medium', 'high', 'xhigh', 'max'];
+const MODEL_RE = /^[a-z][a-z0-9.-]{2,59}$/;
+const defaultModels = () => Object.fromEntries(Object.entries(PHASES).map(([k, v]) => [k, { model: v.model, effort: v.effort }]));
+
 const DEFAULT_SETTINGS = {
-  model: 'sonnet',          // background Claude runs; the user's default if empty
+  models: defaultModels(),  // per phase {model, effort}
   maxBudgetUsd: 2,          // per background run (--max-budget-usd)
   targetUrl: '',            // default Target: for generated specs
   environment: '',          // default env: for generated specs
-  runMode: 'parallel',      // the UI cannot answer mid-run checkpoints
+  runMode: 'efficient',     // 'efficient' = hub-prepared run card, one browser; 'parallel' = full skill, one browser per spec
 };
 
 function normalizeKey(key) {
@@ -70,12 +85,31 @@ function createStore(projectRoot) {
     hubDir,
 
     settings() {
-      return { ...DEFAULT_SETTINGS, ...readJson(path.join(hubDir, 'settings.json'), {}) };
+      const saved = readJson(path.join(hubDir, 'settings.json'), {});
+      const models = defaultModels();
+      for (const [k, v] of Object.entries((saved && saved.models) || {})) if (models[k] && v) models[k] = { ...models[k], ...v };
+      const { model: _legacy, ...rest } = saved || {}; // the old single "model" setting is replaced by per-phase models
+      return { ...DEFAULT_SETTINGS, ...rest, models };
+    },
+    // {model, effort} for one phase.
+    modelFor(phase) {
+      const m = store.settings().models[phase] || defaultModels()[phase] || {};
+      return { model: m.model || undefined, effort: m.effort || undefined };
     },
     saveSettings(patch) {
       const cur = store.settings();
       const next = { ...cur };
-      if (typeof patch.model === 'string') next.model = patch.model.trim().slice(0, 80);
+      if (patch.models && typeof patch.models === 'object') {
+        for (const [phase, v] of Object.entries(patch.models)) {
+          if (!PHASES[phase] || !v || typeof v !== 'object') continue;
+          const model = String(v.model || '').trim();
+          const effort = String(v.effort == null ? '' : v.effort).trim();
+          if (!MODEL_RE.test(model)) { const e = new Error(`"${model}" is not a model ID (e.g. claude-sonnet-5-5)`); e.status = 400; throw e; }
+          if (!EFFORTS.includes(effort)) { const e = new Error(`effort must be one of: ${EFFORTS.filter(Boolean).join(', ')} (or empty for the model default)`); e.status = 400; throw e; }
+          next.models = { ...next.models, [phase]: { model, effort } };
+        }
+      }
+      delete next.model;
       if (patch.maxBudgetUsd !== undefined) {
         const n = Number(patch.maxBudgetUsd);
         if (!Number.isFinite(n) || n <= 0 || n > 100) {
@@ -85,7 +119,7 @@ function createStore(projectRoot) {
       }
       if (typeof patch.targetUrl === 'string') next.targetUrl = patch.targetUrl.trim();
       if (typeof patch.environment === 'string') next.environment = patch.environment.trim();
-      if (patch.runMode === 'parallel' || patch.runMode === 'sequential') next.runMode = patch.runMode;
+      if (['efficient', 'parallel', 'sequential'].includes(patch.runMode)) next.runMode = patch.runMode === 'sequential' ? 'efficient' : patch.runMode;
       writeJsonAtomic(path.join(hubDir, 'settings.json'), next);
       return next;
     },
@@ -170,4 +204,4 @@ function createStore(projectRoot) {
   return store;
 }
 
-module.exports = { createStore, normalizeKey, STAGES, STAGE_LABELS, DEFAULT_SETTINGS, readJson, writeJsonAtomic };
+module.exports = { createStore, normalizeKey, STAGES, STAGE_LABELS, DEFAULT_SETTINGS, PHASES, MODEL_CHOICES, EFFORTS, readJson, writeJsonAtomic };
