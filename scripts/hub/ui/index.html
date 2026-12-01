@@ -70,6 +70,10 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent-soft
 .tcrow .top { display: flex; gap: 10px; align-items: center; }
 .tcrow .nm { flex: 1; min-width: 0; font-weight: 600; }
 .tcrow .sub2 { color: var(--muted); font-size: 12.5px; margin: 2px 0 0 34px; }
+.thumbs { display: flex; gap: 6px; flex-wrap: wrap; margin: 6px 0 0 34px; }
+.thumbs a { display: block; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; background: var(--panel); }
+.thumbs img { display: block; width: 128px; height: 80px; object-fit: cover; object-position: top center; }
+.thumbs a:hover { outline: 2px solid var(--accent); }
 .tcrow .bugs { margin: 6px 0 0 34px; display: grid; gap: 4px; }
 .bugline { background: var(--bad-soft); border-radius: 7px; padding: 5px 9px; font-size: 13px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .sdot { width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; font-weight: 700; flex: none; background: var(--panel-2); color: var(--muted); }
@@ -199,8 +203,9 @@ function connect() {
 // ── routing ────────────────────────────────────────────────────────────────
 function route() {
   const h = location.hash.replace(/^#\/?/, '');
-  let [a, b, c] = h.split('/');
-  if (a === 'p' && b) { setProject(decodeURIComponent(b)); location.replace('#/' + (c || '')); return; }
+  const parts = h.split('/');
+  const [a, b] = parts;
+  if (a === 'p' && b) { setProject(decodeURIComponent(b)); location.replace('#/' + parts.slice(2).join('/')); return; }
   if (!PID && a !== 'projects') { location.replace('#/projects'); return; }
   if (a === 'run' && b) { view = { name: 'run', runId: decodeURIComponent(b) }; bugDraft = {}; }
   else if (a === 'story' && b) { if (!view.key || view.key !== decodeURIComponent(b)) { selStage = null; Object.assign(draft, { answers: {}, pick: null, jira: {}, spec: null }); } view = { name: 'story', key: decodeURIComponent(b) }; }
@@ -464,7 +469,8 @@ function scenarioTable(live, { filing = false } = {}) {
         ${r.jira ? `<span class="chip" title="Test case on Jira">${esc(r.jira)}</span>` : ''}
         <span class="pill ${r.status === 'passed' ? 'done' : esc(r.status)}">${esc(STATUS_WORD[r.status] || r.status)}</span>
         ${r.durationMs ? `<span class="mono muted" style="font-size:12px">${(r.durationMs / 1000).toFixed(r.durationMs < 10000 ? 1 : 0)} s</span>` : ''}</div>
-      ${r.note || (r.evidence && r.evidence.length) ? `<div class="sub2">${esc(r.note || '')}${(r.evidence || []).slice(0, 3).map((e) => ` <a target="_blank" href="${fileUrl(e)}">screenshot ↗</a>`).join('')}</div>` : ''}
+      ${r.note ? `<div class="sub2">${esc(r.note)}</div>` : ''}
+      ${(r.evidence || []).length ? `<div class="thumbs">${r.evidence.slice(0, 6).map((e) => `<a target="_blank" href="${fileUrl(e)}" title="${esc(e.split('/').pop())} — open full size"><img loading="lazy" alt="${esc(e.split('/').pop())}" src="${fileUrl(e)}"></a>`).join('')}</div>` : ''}
       ${r.bugs.length ? `<div class="bugs">${r.bugs.map((b) => `<div class="bugline"><span class="pill ${/high|critical/i.test(b.severity) ? 'failed' : 'warn'}">${esc(b.severity || 'bug')}</span><span>🐞 ${esc(b.title)}</span>${b.filed ? `<a target="_blank" rel="noreferrer" href="${esc(b.filed.url || '#')}" class="mono">${esc(b.filed.key)}</a><span class="muted">filed on Jira${r.jira ? ` · linked to ${esc(r.jira)}` : ''}</span>` : filing ? '<span class="muted">not filed yet</span>' : ''}</div>`).join('')}</div>` : ''}
     </div>`).join('');
   const orphans = (live.orphanBugs || []).length ? `<div class="tcrow"><div class="muted" style="font-size:12.5px;margin-bottom:4px">Defects not tied to one scenario</div><div class="bugs" style="margin-left:0">${live.orphanBugs.map((b) => `<div class="bugline"><span class="pill warn">${esc(b.severity || 'bug')}</span><span>🐞 ${esc(b.title)}</span>${b.filed ? `<a target="_blank" rel="noreferrer" href="${esc(b.filed.url || '#')}" class="mono">${esc(b.filed.key)}</a>` : ''}</div>`).join('')}</div></div>` : '';

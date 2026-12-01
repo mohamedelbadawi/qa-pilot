@@ -43,6 +43,30 @@ function parseSpecScenarios(text) {
   return out;
 }
 
+// The text of each scenario (its numbered line plus the indented lines under it), and the
+// spec's header (Target/env/Type/Jira lines) — what one test-case session needs to see.
+function scenarioBlocks(text) {
+  const lines = String(text || '').split(/\r?\n/);
+  const header = [];
+  for (const l of lines) { if (/^##\s/.test(l)) break; if (/^(Target|env|Type|Jira|Epic|Drivers):/i.test(l)) header.push(l.trim()); }
+  let from = lines.findIndex((l) => /^##\s+scenarios\b/i.test(l));
+  from = from < 0 ? 0 : from + 1;
+  const blocks = [];
+  let cur = null;
+  for (const l of lines.slice(from)) {
+    if (/^##\s/.test(l)) break;
+    const m = /^(\d+)\.\s+/.exec(l);
+    if (m) { if (cur) blocks.push(cur); cur = { n: Number(m[1]), lines: [l] }; } else if (cur && (l.trim() === '' || /^\s/.test(l))) cur.lines.push(l);
+  }
+  if (cur) blocks.push(cur);
+  const meta = new Map(parseSpecScenarios(text).map((s) => [s.n, s]));
+  return {
+    header,
+    stateful: /\bstateful\b/i.test(text),
+    blocks: blocks.map((b) => ({ n: b.n, name: (meta.get(b.n) || {}).name || `Scenario ${b.n}`, jira: (meta.get(b.n) || {}).jira || null, text: b.lines.join('\n').replace(/\s+$/, '') })),
+  };
+}
+
 // All scenarios of the specs a run will execute, in order.
 function scenariosFor(root, specFiles) {
   const rows = [];
@@ -74,13 +98,31 @@ function statusFromSummary(rows, summary) {
   return by;
 }
 
+// Every screenshot a run has written so far (project-relative), for live display.
+function screenshotsIn(root, runDir) {
+  if (!runDir) return [];
+  const out = [];
+  let sessions = [];
+  try { sessions = fs.readdirSync(path.join(root, runDir, 'browser-sessions')); } catch { return out; }
+  for (const s of sessions) {
+    let files = [];
+    try { files = fs.readdirSync(path.join(root, runDir, 'browser-sessions', s, 'screenshots')); } catch { continue; }
+    for (const f of files.sort()) if (/\.(png|jpe?g)$/i.test(f)) out.push(`${runDir}/browser-sessions/${s}/screenshots/${f}`);
+  }
+  return out;
+}
+
 // Final live view: rows with status, note, evidence, bugs.
 //   L        {rows:[…scenario rows…], startedAt}
 //   progress {scenarios: {id: {status, note, startedAt, endedAt, evidence[]}}}
 //   summary  run-summary.json of the finished run (optional)
 //   filed    [{defectKey, key, url}]   Jira bugs already filed for the run's defects
-function buildLive({ L, progress, summary, filed = [], finished = false }) {
+//   runDir   the run folder (project-relative): screenshot paths in the summary are relative to it
+//   shots    screenshotsIn(root, runDir) — files named s<N>-… are shown under scenario N while running
+function buildLive({ L, progress, summary, filed = [], finished = false, runDir = null, shots = [] }) {
   if (!L) return null;
+  const inRun = (p) => (!p ? null : /^executions\//.test(p) || !runDir ? p : `${runDir}/${String(p).replace(/^\.?\//, '')}`);
+  const oneSpec = new Set(L.rows.map((r) => r.spec)).size <= 1;
   const prog = (progress && progress.scenarios) || {};
   const fromSummary = summary ? statusFromSummary(L.rows, summary) : new Map();
   const defects = ((summary && summary.defects) || []).map((d, i) => ({ key: String(d.id != null ? d.id : i + 1), title: d.title, severity: d.severity, scenario: d.scenario || null }));
@@ -92,7 +134,11 @@ function buildLive({ L, progress, summary, filed = [], finished = false }) {
     return {
       ...r, status, note: p.note || null, startedAt: p.startedAt || null, endedAt: p.endedAt || null,
       durationMs: s && s.durationMs ? s.durationMs : p.startedAt && p.endedAt ? Date.parse(p.endedAt) - Date.parse(p.startedAt) : null,
-      evidence: [...new Set([...(p.evidence || []), ...((s && s.screenshots) || []).map((x) => x.path).filter(Boolean)])],
+      evidence: [...new Set([
+        ...(p.evidence || []),
+        ...((s && s.screenshots) || []).map((x) => inRun(x.path)).filter(Boolean),
+        ...(oneSpec ? shots.filter((f) => new RegExp(`/s${r.n}[-_.][^/]*$`).test(f)) : []),
+      ])],
       bugs: [],
     };
   });
@@ -122,4 +168,4 @@ function testCaseKeyFor(root, summary, defect) {
   return r && r.jira ? r.jira : null;
 }
 
-module.exports = { parseSpecScenarios, scenariosFor, matchScenario, buildLive, testCaseKeyFor, statusFromSummary, STATUSES, FINAL };
+module.exports = { parseSpecScenarios, scenarioBlocks, scenariosFor, matchScenario, buildLive, screenshotsIn, testCaseKeyFor, statusFromSummary, STATUSES, FINAL };
