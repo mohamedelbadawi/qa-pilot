@@ -25,6 +25,7 @@ const { runClaude } = require('./lib/claude_runner.js');
 const { createRegistry } = require('./lib/registry.js');
 const setup = require('./lib/setup.js');
 const { createBugs } = require('./lib/bugs.js');
+const { friendly } = require('./lib/friendly.js');
 
 const HOST = '127.0.0.1';
 const UI_FILE = path.join(__dirname, 'ui', 'index.html');
@@ -165,6 +166,11 @@ function createHub({ projectRoot = null, port = 7380, token = crypto.randomBytes
     const art = (n) => c.store.readArtifact(key, n);
     const logs = {};
     for (const s of STAGES) logs[s] = c.store.readLog(key, s).split('\n').filter(Boolean).slice(-300);
+    // Failed stages carry the raw error; add a plain-language version and a fix link.
+    for (const n of STAGES) {
+      const g = st.stages[n];
+      if (g && g.status === 'failed' && g.error) { const f = friendly(g.error); g.errorPlain = f.message; if (f.fix) g.errorFix = f.fix; }
+    }
     return {
       ...st, running: c.pipeline.jobs.has(st.key) ? c.pipeline.jobs.get(st.key).stage : null,
       context: art('context'), gaps: art('gaps'), answers: art('answers'), cases: art('cases'),
@@ -215,6 +221,7 @@ function createHub({ projectRoot = null, port = 7380, token = crypto.randomBytes
   function startPlaywrightDashboard(c) {
     if (pwDashboards.has(c.pid)) return Promise.resolve({ url: pwDashboards.get(c.pid), reused: true });
     const local = path.join(c.root, 'node_modules', '.bin', process.platform === 'win32' ? 'playwright-cli.cmd' : 'playwright-cli');
+    setup.ensurePlaywrightWorkspace(c.root);
     if (!fs.existsSync(local)) {
       return Promise.reject(Object.assign(new Error('the browser driver is not installed in this project — Setup → Install browser'), { status: 409 }));
     }
@@ -233,6 +240,22 @@ function createHub({ projectRoot = null, port = 7380, token = crypto.randomBytes
         },
       }], { cwd: c.root, onDone: () => { clearTimeout(timer); emit({ type: 'setup', pid: c.pid }); if (!url) reject(Object.assign(new Error('the Playwright dashboard stopped before it opened'), { status: 500 })); } });
     });
+  }
+
+  // Which version is this hub, and is a newer one installed? (A hub keeps running the code
+  // it started with, so an update needs a restart — a very common reason for "I don't see it".)
+  function versionInfo() {
+    const read = (f) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')).version; } catch { return null; } };
+    const running = read(path.join(PLUGIN_ROOT, '.claude-plugin', 'plugin.json'));
+    let newest = running;
+    if (/[\\/]plugins[\\/]cache[\\/]/.test(PLUGIN_ROOT)) {
+      try {
+        const { compareVersions } = require(path.join(PLUGIN_ROOT, 'scripts', 'lib', 'version.js'));
+        const dir = path.dirname(PLUGIN_ROOT);
+        for (const v of fs.readdirSync(dir)) if (/^\d+\.\d+\.\d+/.test(v) && read(path.join(dir, v, '.claude-plugin', 'plugin.json')) && compareVersions(v, newest) > 0) newest = v;
+      } catch { /* keep running */ }
+    }
+    return { running, newest, outdated: !!(running && newest && running !== newest) };
   }
 
   function createLauncher() {
@@ -286,6 +309,7 @@ function createHub({ projectRoot = null, port = 7380, token = crypto.randomBytes
     }
     if (seg[1] === 'global-tasks' && m === 'GET') return ok(tasks.all('global'));
     if (seg[1] === 'launcher' && m === 'POST') return ok(createLauncher(), 201);
+    if (seg[1] === 'version' && m === 'GET') return ok(versionInfo());
 
     // project-scoped: /api/p/<pid>/…
     if (seg[1] !== 'p' || !seg[2]) return ok({ error: 'not found' }, 404);
@@ -394,7 +418,10 @@ function createHub({ projectRoot = null, port = 7380, token = crypto.randomBytes
     }
     if (url.pathname.startsWith('/api/')) {
       try { await api(req, res, url); }
-      catch (e) { sendJson(res, e.status || (e.exitCode === 2 ? 409 : 500), { error: e.message }); }
+      catch (e) {
+        const f = friendly(e.message);
+        sendJson(res, e.status || (e.exitCode === 2 ? 409 : 500), { error: f.message, ...(f.fix ? { fix: f.fix } : {}), ...(f.detail ? { detail: f.detail } : {}) });
+      }
       return;
     }
     sendJson(res, 404, { error: 'not found' });
