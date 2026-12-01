@@ -286,6 +286,14 @@ function createTasks({ emit = () => {}, spawn = nodeSpawn, env = process.env } =
   };
 }
 
+// Playwright groups browser sessions by "workspace": the nearest parent folder holding a
+// `.playwright` folder. Without one, every session is filed under the playwright install's
+// own folder, and the dashboard (which is told the project folder) looks elsewhere and shows
+// nothing. An empty marker folder in the project makes runs and the dashboard agree.
+function ensurePlaywrightWorkspace(root) {
+  try { fs.mkdirSync(path.join(root, '.playwright'), { recursive: true }); return true; } catch { return false; }
+}
+
 // The concrete setup tasks.
 function setupTaskSteps(name, root, { npm = process.platform === 'win32' ? 'npm.cmd' : 'npm', npx = process.platform === 'win32' ? 'npx.cmd' : 'npx', node = process.execPath, gitBin = 'git' } = {}) {
   switch (name) {
@@ -308,5 +316,5 @@ function setupTaskSteps(name, root, { npm = process.platform === 'win32' ? 'npm.
 
 module.exports = {
   setupStatus, listSecrets, setSecret, readQuickSettings, saveQuickSettings, applyPermissions, testJira,
-  claudeStatus, createTasks, setupTaskSteps, referencedSecrets, PLUGIN_ROOT,
+  claudeStatus, createTasks, setupTaskSteps, referencedSecrets, ensurePlaywrightWorkspace, PLUGIN_ROOT,
 };
