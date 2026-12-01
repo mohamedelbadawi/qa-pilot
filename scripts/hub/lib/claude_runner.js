@@ -37,6 +37,9 @@ function buildArgs(opts) {
   if (!opts || !opts.prompt) throw new Error('buildArgs: prompt is required');
   const a = ['-p', opts.prompt, '--output-format', 'stream-json', '--verbose', '--no-session-persistence'];
   if (opts.model) a.push('--model', String(opts.model));
+  if (opts.effort) a.push('--effort', String(opts.effort));
+  // Keep the system prompt identical across sessions so the prompt cache is reused between them.
+  a.push('--exclude-dynamic-system-prompt-sections');
   if (opts.maxBudgetUsd) a.push('--max-budget-usd', String(opts.maxBudgetUsd));
   if (opts.jsonSchema) a.push('--json-schema', JSON.stringify(opts.jsonSchema));
   if (opts.tools !== undefined) a.push('--tools', Array.isArray(opts.tools) ? opts.tools.join(',') : String(opts.tools));
@@ -82,6 +85,13 @@ function describeEvent(ev) {
 // Start one run. Returns { child, done } where done resolves to
 //   { ok, result, structured, costUsd, error, exitCode }.
 // onLine(text) receives each readable log line as it happens.
+// Token counts from the final result event (what the run actually used).
+function usageOf(final) {
+  const u = (final && final.usage) || {};
+  const n = (k) => (Number.isFinite(u[k]) ? u[k] : 0);
+  return { input: n('input_tokens'), cacheWrite: n('cache_creation_input_tokens'), cacheRead: n('cache_read_input_tokens'), output: n('output_tokens'), turns: Number.isFinite(final && final.num_turns) ? final.num_turns : null };
+}
+
 function runClaude(opts, { cwd, claudeBin = 'claude', spawn = nodeSpawn, env = process.env, onLine = () => {} } = {}) {
   const args = buildArgs(opts);
   const child = spawn(claudeBin, args, {
@@ -92,6 +102,7 @@ function runClaude(opts, { cwd, claudeBin = 'claude', spawn = nodeSpawn, env = p
   let stderr = '';
   let final = null;
   let settled = false;
+  let toolCalls = 0;
   const done = new Promise((resolve) => {
     const finish = (exitCode, spawnError) => {
       if (settled) return;
@@ -113,10 +124,10 @@ function runClaude(opts, { cwd, claudeBin = 'claude', spawn = nodeSpawn, env = p
       }
       const costUsd = typeof final.total_cost_usd === 'number' ? final.total_cost_usd : 0;
       if (final.is_error || final.subtype !== 'success') {
-        resolve({ ok: false, error: clip(final.result || final.subtype || 'error', 600), exitCode, costUsd, result: final.result });
+        resolve({ ok: false, error: clip(final.result || final.subtype || 'error', 600), exitCode, costUsd, result: final.result, usage: usageOf(final), toolCalls });
         return;
       }
-      resolve({ ok: true, result: final.result, structured: final.structured_output, costUsd, exitCode });
+      resolve({ ok: true, result: final.result, structured: final.structured_output, costUsd, exitCode, usage: usageOf(final), toolCalls });
     };
     function handle(line) {
       const t = line.trim();
@@ -124,6 +135,7 @@ function runClaude(opts, { cwd, claudeBin = 'claude', spawn = nodeSpawn, env = p
       let ev;
       try { ev = JSON.parse(t); } catch { onLine(clip(t, 300)); return; }
       if (ev.type === 'result') final = ev;
+      if (ev.type === 'assistant' && ev.message && Array.isArray(ev.message.content)) toolCalls += ev.message.content.filter((c) => c.type === 'tool_use').length;
       for (const l of describeEvent(ev)) onLine(l);
     }
     child.stdout.on('data', (d) => {
