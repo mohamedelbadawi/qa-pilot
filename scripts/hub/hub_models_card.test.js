@@ -32,14 +32,26 @@ function project({ uiCheck = false } = {}) {
 function fakeSpawn(seen, structured) {
   return (bin, args) => {
     seen.push(args);
+    const out = typeof structured === 'function' ? structured(args[args.indexOf('-p') + 1], args) : structured;
     const c = new EventEmitter(); c.stdout = new PassThrough(); c.stderr = new PassThrough(); c.kill = () => {};
     setImmediate(() => {
-      c.stdout.write(`${JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'RUN_DIR=executions/execu_x', total_cost_usd: 0.01, structured_output: structured })}\n`);
+      if (out && out.__error) { c.stdout.write(`${JSON.stringify({ type: 'result', subtype: 'error_during_execution', is_error: true, result: out.__error, total_cost_usd: 0.02, usage: { input_tokens: 1, cache_read_input_tokens: 100, output_tokens: 5 } })}\n`); c.stdout.end(); setImmediate(() => c.emit('close', 1)); return; }
+      c.stdout.write(`${JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Bash', input: { command: 'npx playwright-cli -s=run-1-ab goto x' } }] } })}\n`);
+      c.stdout.write(`${JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'RUN_DIR=executions/execu_x', total_cost_usd: 0.01, num_turns: 3, usage: { input_tokens: 10, cache_creation_input_tokens: 1000, cache_read_input_tokens: 5000, output_tokens: 200 }, structured_output: out })}\n`);
       c.stdout.end(); setImmediate(() => c.emit('close', 0));
     });
     return c;
   };
 }
+function fakeBrowser(log) { return { async open(root, s) { log.push(`open ${s}`); }, async close(root, s) { log.push(`close ${s}`); } }; }
+// A per-test-case verdict for whatever scenario the prompt names.
+const verdicts = (map = {}) => (prompt) => {
+  const ns = [...prompt.split('## This test case')[1].matchAll(/^(\d+)\.\s/mg)].map((m) => Number(m[1]));
+  return { results: ns.map((n) => ({ n, status: map[n] || 'passed', note: `ok ${n}`, steps: [{ desc: 'step', status: map[n] || 'passed', note: '' }],
+    screenshots: [`executions/execu_x/browser-sessions/run-1-ab/screenshots/s${n}-x.png`],
+    defects: n === 1 ? [{ title: 'Fonts blocked on every page', severity: 'Low', siteWide: true, steps: [], expected: 'no errors', actual: '3 errors', evidence: [] }]
+      : map[n] === 'failed' ? [{ title: `Bug in ${n}`, severity: 'Medium', siteWide: false, steps: ['a'], expected: 'x', actual: 'y', evidence: [`executions/execu_x/browser-sessions/run-1-ab/screenshots/s${n}-x.png`] }] : [] })) };
+};
 const fakePrepare = (root) => {
   fs.mkdirSync(path.join(root, 'executions', 'execu_x', 'browser-sessions', 'run-1-ab', 'screenshots'), { recursive: true });
   return { runDir: 'executions/execu_x', session: 'run-1-ab', sessionDir: 'executions/execu_x/browser-sessions/run-1-ab', drivers: ['browser'], environment: 'qc', portalUrl: 'https://shop.example.com', userHandles: ['valid_user'], loginMode: 'session' };
@@ -103,21 +115,23 @@ const fakePrepare = (root) => {
     assert.ok(seen[0].includes('--exclude-dynamic-system-prompt-sections'), 'stable prompt prefix for caching');
     assert.strictEqual(store.getStory('PROJ-9').stages.gaps.model, 'claude-opus-5-5', 'the model used is recorded on the step');
 
-    const r1 = p.runSuite('S1', { mode: 'efficient' });
+    const seenRun = [];
+    const pr = createPipeline({ store, spawn: fakeSpawn(seenRun, verdicts()), prepare: fakePrepare, browser: fakeBrowser([]) });
+    const r1 = pr.runSuite('S1', { mode: 'efficient' });
     await until(() => store.getStory(r1.key).stages.run.status === 'done');
-    const runArgs = seen[1];
+    const runArgs = seenRun[0];
     assert.deepStrictEqual([argOf(runArgs, '--model'), argOf(runArgs, '--effort')], ['claude-sonnet-5-5', 'medium']);
     assert.strictEqual(argOf(runArgs, '--tools'), 'Bash,Read,Write,Edit,Grep,Glob', 'card runs get a small tool set');
-    assert.match(argOf(runArgs, '-p'), /Browser session: `run-1-ab`/, 'the card carries the hub-prepared session');
+    assert.match(argOf(runArgs, '-p'), /session `run-1-ab` is ALREADY OPEN/, 'the card carries the hub-prepared session');
     assert.strictEqual(store.getStory(r1.key).stages.run.runDir, 'executions/execu_x');
 
     const dir2 = project({ uiCheck: true });
     const store2 = createStore(dir2);
     const seen2 = [];
-    const p2 = createPipeline({ store: store2, spawn: fakeSpawn(seen2), prepare: fakePrepare });
+    const p2 = createPipeline({ store: store2, spawn: fakeSpawn(seen2, verdicts()), prepare: fakePrepare, browser: fakeBrowser([]) });
     const r2 = p2.runSuite('S1', {});
     await until(() => store2.getStory(r2.key).stages.run.status === 'done');
-    assert.deepStrictEqual([argOf(seen2[0], '--model'), argOf(seen2[0], '--effort')], ['claude-opus-5-5', 'high'], 'design checks need the stronger model');
+    assert.deepStrictEqual([argOf(seen2[0], '--model'), argOf(seen2[1], '--model')], ['claude-sonnet-5-5', 'claude-opus-5-5'], 'only the test case with a design check uses the stronger model');
   });
 
   await test('parallel mode keeps the full-skill path (more quota, one browser per spec)', async () => {
@@ -131,6 +145,83 @@ const fakePrepare = (root) => {
     assert.strictEqual(prepared, false);
     assert.match(argOf(seen[0], '-p'), /Run the QA Pilot test suite/);
     assert.strictEqual(argOf(seen[0], '--tools'), undefined);
+  });
+
+  await test('A+C: one session per test case; verdicts live; site-wide issue reported once; the hub writes the report', async () => {
+    const dir = project();
+    fs.writeFileSync(path.join(dir, 'test', 'S1', 'a.md'), '# Spec\nJira: PROJ-9\n\n## Scenarios\n1. **opens the page** [PROJ-71]\n   - Open it\n2. **adds to cart** [PROJ-72]\n   - Click Add\n3. **removes it**\n   - Click x\n');
+    const store = createStore(dir);
+    const seen = []; const bl = [];
+    const p = createPipeline({ store, spawn: fakeSpawn(seen, verdicts({ 2: 'failed' })), prepare: fakePrepare, browser: fakeBrowser(bl) });
+    const r = p.runSuite('S1', {});
+    await until(() => store.getStory(r.key).stages.run.status === 'done');
+    assert.strictEqual(seen.length, 3, 'three test cases → three short sessions');
+    assert.deepStrictEqual(bl, ['open run-1-ab', 'close run-1-ab'], 'the hub opens one browser for the run and closes it');
+    const prompt2 = argOf(seen[1], '-p');
+    assert.match(prompt2, /Test case 2 of 3/);
+    assert.ok(!/1\. \*\*opens the page/.test(prompt2.split('## This test case')[1]), 'a session sees only its own scenario');
+    assert.match(prompt2, /Known site-wide issues, already reported — do NOT report them again: Fonts blocked on every page/, 'what one session found is known to the next');
+    assert.ok(argOf(seen[0], '--json-schema'), 'verdicts come back as structured output');
+    const st = store.getStory(r.key).stages.run;
+    assert.deepStrictEqual([st.sessions, st.toolCalls, st.usage.cacheRead], [3, 3, 15000], 'totals over all sessions');
+    assert.ok(Math.abs(st.costUsd - 0.03) < 1e-9);
+    const sum = JSON.parse(fs.readFileSync(path.join(dir, 'executions', 'execu_x', 'run-summary.json'), 'utf8'));
+    assert.deepStrictEqual([sum.summary.total, sum.summary.passed, sum.summary.failed, sum.summary.notRun], [3, 2, 1, 0]);
+    assert.deepStrictEqual(sum.defects.map((d) => [d.title, d.scenario]), [['Fonts blocked on every page', 'site-wide'], ['Bug in 2', '2. adds to cart']]);
+    assert.strictEqual(sum.testCases[0].screenshots[0].path, 'browser-sessions/run-1-ab/screenshots/s1-x.png', 'screenshot paths are relative to the run folder');
+    assert.ok(fs.readFileSync(path.join(dir, 'executions', 'execu_x', 'report.md'), 'utf8').includes('| 2 | adds to cart | FAILED |'));
+    const prog = JSON.parse(fs.readFileSync(store.artifactPath(r.key, 'progress'), 'utf8')).scenarios;
+    assert.deepStrictEqual(Object.values(prog).map((x) => x.status), ['passed', 'failed', 'passed'], 'live statuses were recorded by the hub');
+  });
+
+  await test('a spec marked stateful runs all its test cases in ONE session, in order', async () => {
+    const dir = project();
+    fs.writeFileSync(path.join(dir, 'test', 'S1', 'a.md'), '# Spec\nstateful — run in order, in one session\n\n## Scenarios\n1. **log in**\n   - x\n2. **add to cart**\n   - y\n');
+    const store = createStore(dir); const seen = [];
+    const p = createPipeline({ store, spawn: fakeSpawn(seen, verdicts()), prepare: fakePrepare, browser: fakeBrowser([]) });
+    const r = p.runSuite('S1', {});
+    await until(() => store.getStory(r.key).stages.run.status === 'done');
+    assert.strictEqual(seen.length, 1);
+    assert.match(argOf(seen[0], '-p'), /Test cases 1–2 of 2 — a stateful chain/);
+  });
+
+  await test('budget: the run stops between test cases when the total budget is spent; the rest are "not run"', async () => {
+    const dir = project();
+    fs.writeFileSync(path.join(dir, 'test', 'S1', 'a.md'), '# Spec\n\n## Scenarios\n1. **a**\n   - x\n2. **b**\n   - y\n3. **c**\n   - z\n');
+    const store = createStore(dir);
+    store.saveSettings({ maxBudgetUsd: 0.06 });
+    const seen = [];
+    const p = createPipeline({ store, spawn: fakeSpawn(seen, verdicts()), prepare: fakePrepare, browser: fakeBrowser([]) });
+    const r = p.runSuite('S1', {});
+    await until(() => store.getStory(r.key).stages.run.status === 'done');
+    const sum = JSON.parse(fs.readFileSync(path.join(dir, 'executions', 'execu_x', 'run-summary.json'), 'utf8'));
+    assert.strictEqual(seen.length, 1, 'after $0.01 only $0.05 is left — below the per-case floor, so it stops');
+    assert.deepStrictEqual([sum.summary.passed, sum.summary.notRun], [1, 2]);
+    assert.match(store.getStory(r.key).stages.run.error, /budget/);
+  });
+
+  await test('a sign-in failure stops the run instead of failing every remaining test case', async () => {
+    const dir = project();
+    fs.writeFileSync(path.join(dir, 'test', 'S1', 'a.md'), '# Spec\n\n## Scenarios\n1. **a**\n   - x\n2. **b**\n   - y\n');
+    const store = createStore(dir); const seen = [];
+    const p = createPipeline({ store, spawn: fakeSpawn(seen, { __error: 'Failed to authenticate. API Error: 401 {"error":"Insufficient balance"}' }), prepare: fakePrepare, browser: fakeBrowser([]) });
+    const r = p.runSuite('S1', {});
+    await until(() => ['done', 'failed'].includes(store.getStory(r.key).stages.run.status));
+    assert.strictEqual(seen.length, 1);
+    assert.match(store.getStory(r.key).stages.run.error, /Claude could not sign in/);
+  });
+
+  await test('cancel stops between test cases', async () => {
+    const dir = project();
+    fs.writeFileSync(path.join(dir, 'test', 'S1', 'a.md'), '# Spec\n\n## Scenarios\n1. **a**\n   - x\n2. **b**\n   - y\n3. **c**\n   - z\n');
+    const store = createStore(dir); const seen = [];
+    let p;
+    const slow = (bin, args) => { const c = fakeSpawn(seen, verdicts())(bin, args); if (seen.length === 1) setImmediate(() => p.cancel(store.listStories()[0].key)); return c; };
+    p = createPipeline({ store, spawn: slow, prepare: fakePrepare, browser: fakeBrowser([]) });
+    const r = p.runSuite('S1', {});
+    await until(() => ['done', 'failed'].includes(store.getStory(r.key).stages.run.status));
+    assert.ok(seen.length <= 2, `stopped early (${seen.length} sessions)`);
+    assert.match(store.getStory(r.key).stages.run.error || '', /cancelled/);
   });
 
   console.log(`\n${failures.length ? `${failures.length} FAILED, ` : ''}${passed} passed`);

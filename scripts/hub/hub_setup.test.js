@@ -116,7 +116,7 @@ function req(base, method, p, { body, token } = {}) {
   const calls = [];
   const jira = fakeJira();
   const fakePrepare = (root) => ({ runDir: 'executions/execu_rerun', session: 'run-1-ab', sessionDir: 'executions/execu_rerun/browser-sessions/run-1-ab', drivers: ['browser'], environment: 'qc', portalUrl: null, userHandles: [], loginMode: 'fresh' });
-  const hub = createHub({ port: 0, spawn: fakeSpawn(calls), fetch: jira, home: tmp('qa-pilot-fakehome-'), prepareRun: fakePrepare });
+  const hub = createHub({ port: 0, spawn: fakeSpawn(calls), fetch: jira, home: tmp('qa-pilot-fakehome-'), prepareRun: fakePrepare, browser: { async open() {}, async close() {} } });
   const base = new URL(await hub.listen()).origin;
   const T = hub.token;
   let PID;
@@ -263,7 +263,7 @@ function req(base, method, p, { body, token } = {}) {
     const r = await req(base, 'POST', P(`/runs/${RUN}/rerun-failed`), { token: T, body: {} });
     assert.strictEqual(r.status, 202, r.text);
     const call = await until(() => calls.find((c) => c.args[0] === '-p' && /QA Pilot, autonomously/.test(c.args[1])));
-    assert.match(call.args[1], /Specs to run, in order: test\/PROJ-9\/PROJ-9\.md/, 'only the failed spec, via the efficient run card');
+    assert.match(call.args[1], /spec test\/PROJ-9\/PROJ-9\.md/, 'only the failed spec, one test case per session');
   });
 
   await test('desktop launcher is written to the (fake) home and is executable', async () => {

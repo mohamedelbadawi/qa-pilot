@@ -107,6 +107,23 @@ test('bugs hang under the scenario that found them, by number or by name; filed 
   assert.deepStrictEqual(v.orphanBugs.map((b) => b.title), ['Page is slow'], 'unmatched defects are still shown');
 });
 
+test('screenshots: summary paths are resolved against the run folder; s<N>- files show under scenario N while running', () => {
+  const dir = project();
+  const rows = live.scenariosFor(dir, ['test/PROJ-9/PROJ-9.md']);
+  const runDir = 'executions/execu_1';
+  const shotDir = path.join(dir, runDir, 'browser-sessions', 'run-1', 'screenshots');
+  fs.mkdirSync(shotDir, { recursive: true });
+  for (const f of ['s1-modal.png', 's1-cart.png', 's2-cart.png', 's12-x.png']) fs.writeFileSync(path.join(shotDir, f), 'x');
+  const shots = live.screenshotsIn(dir, runDir);
+  const mid = live.buildLive({ L: { rows }, progress: {}, runDir, shots });
+  assert.deepStrictEqual(mid.rows[0].evidence.map((e) => path.basename(e)), ['s1-cart.png', 's1-modal.png'], 's12-x is not scenario 1');
+  assert.ok(mid.rows[0].evidence.every((e) => e.startsWith(`${runDir}/`)), 'project-relative, so the hub can serve them');
+  const summary = { testCases: [{ name: '2. user exceeds the max length', spec: 'test/PROJ-9/PROJ-9.md', status: 'failed', screenshots: [{ path: 'browser-sessions/run-1/screenshots/s2-cart.png' }] }] };
+  const fin = live.buildLive({ L: { rows }, summary, finished: true, runDir, shots: [] });
+  assert.deepStrictEqual(fin.rows[1].evidence, [`${runDir}/browser-sessions/run-1/screenshots/s2-cart.png`]);
+  assert.ok(fs.existsSync(path.join(dir, fin.rows[1].evidence[0])));
+});
+
 test('testCaseKeyFor finds the Jira key of the scenario a defect came from', () => {
   const dir = project();
   const summary = { testCases: [{ name: '2. user exceeds the max length', spec: 'test/PROJ-9/PROJ-9.md', status: 'failed' }] };
