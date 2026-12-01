@@ -1,6 +1,6 @@
 {
   "name": "qa-pilot",
-  "version": "0.31.2",
+  "version": "0.31.3",
   "description": "Agentic QA from Jira story to executed tests, from one browser dashboard or chat. /hub opens the QA Pilot Hub — create and set up projects, run stories, file defects as Jira bugs, track runs; /story-to-test reads a Jira story with its epic and linked issues, reviews it for gaps, asks you one round of questions, drafts test cases, creates the ones you pick on Jira behind one approval, generates a runnable spec and executes it. Built on AgenTeX: it plans and runs your tests (human-in-the-loop or fully autonomous) in a real browser via playwright-cli, with API and database steps, structured evidence, a consolidated defect report and an interactive HTML dashboard; designs test cases, estimates QA effort and files bugs on Azure DevOps or Jira Cloud behind one approval.",
   "author": {
     "name": "mohamedelbadawi"

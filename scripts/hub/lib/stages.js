@@ -423,6 +423,7 @@ function createPipeline({ store, emit = () => {}, claudeBin = 'claude', spawn, e
       if (Array.isArray(specs) && !onlySpecs.length) throw httpError(400, 'none of those spec files exist any more');
       const jobKey = key || store.createStory(`SUITE-${(hashOf(suite).replace(/\D/g, '') || '1').slice(0, 6)}`, { title: `Suite ${suite}`, suiteOnly: suite }).key;
       const startedAt = Date.now();
+      require('./setup.js').ensurePlaywrightWorkspace(root); // so the Playwright dashboard sees this run's browsers
       begin(jobKey, 'run');
       log(jobKey, 'run', `▶ Claude is running test/${suite}${onlySpecs ? ` — only ${onlySpecs.length} spec file(s) that failed` : ''} (${runMode}, autonomous)`);
       claudeStage(jobKey, 'run', {
