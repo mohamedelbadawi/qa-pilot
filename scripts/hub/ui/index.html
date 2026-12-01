@@ -663,7 +663,10 @@ function renderProjects() {
   const list = PROJECTS.projects;
   const a = (CLAUDE && CLAUDE.auth) || null;
   const gt = PROJECTS.globalTasks || {};
+  const L = PROJECTS.launchDir;
   $app.innerHTML = `<h1>Projects</h1><p class="sub">Every QA project on this computer. Open one, or start a new one.</p>
+    ${L ? `<div class="banner info" style="margin-bottom:14px"><div class="row spread"><div>You opened the hub from <b class="mono">${esc(L.path)}</b>${L.empty ? ', an empty folder' : ''}. It is not a QA project yet.</div>
+      <button class="btn primary" id="useLaunch">Use this folder as a project</button></div></div>` : ''}
     <div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(300px,1fr));margin-bottom:14px">
       ${list.map((p) => `<div class="card" style="cursor:pointer" onclick="openProject('${esc(p.id)}')">
         <div class="row spread"><h2 style="margin:0">${esc(p.name)}</h2>${p.ready ? '<span class="pill done">Ready</span>' : p.initialized ? '<span class="pill waiting">Finish setup</span>' : '<span class="pill">New</span>'}</div>
@@ -674,7 +677,7 @@ function renderProjects() {
       </div>`).join('')}
       <div class="card" style="border-style:dashed"><h2>New project</h2>
         <p class="muted" style="margin-top:0">A folder for one app's tests. The hub creates it, sets up git and the starter files.</p>
-        <form id="newProj" class="grid" style="gap:8px"><input type="text" id="npPath" value="${esc(PROJECTS.home)}/QA/my-app" aria-label="New project folder">
+        <form id="newProj" class="grid" style="gap:8px"><input type="text" id="npPath" value="${esc(PROJECTS.home)}/QA-Projects/my-app" aria-label="New project folder"><span class="muted" style="font-size:12px">Missing folders are created for you.</span>
         <div class="row"><button class="btn primary">Create project</button><button class="btn" type="button" id="addExisting">Add existing folder</button></div></form>
       </div>
     </div>
@@ -697,6 +700,8 @@ function renderProjects() {
     if (r) { openProject(r.id, r.summary && r.summary.initialized ? '' : 'setup'); }
   };
   document.getElementById('newProj').onsubmit = (e) => { e.preventDefault(); add(true); };
+  const ul = document.getElementById('useLaunch');
+  if (ul) ul.onclick = async () => { const r = await act(() => api('/api/projects', { method: 'POST', body: { path: L.path, create: true } }), 'Project added'); if (r) openProject(r.id, 'setup'); };
   document.getElementById('addExisting').onclick = () => add(false);
   document.getElementById('loginBtn').onclick = () => act(() => api('/api/claude/login', { method: 'POST' }), 'A browser window opens for sign-in');
   document.getElementById('ckBtn').onclick = async (e) => { e.target.disabled = true; e.target.textContent = 'Testing…'; const r = await act(() => api('/api/claude/check', { method: 'POST' })); if (r) CLAUDE = { auth: r.auth, check: r }; claudeLine(); render(); };
