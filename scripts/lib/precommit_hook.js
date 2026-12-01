@@ -44,7 +44,7 @@ const RESOLVER_LINES = [
   'function q(d){try{if(!fs.statSync(path.join(d,"scripts","secret_scan.js")).isFile())return null;',
   'if(fs.existsSync(path.join(d,".orphaned_at")))return null;',
   'var m=JSON.parse(fs.readFileSync(path.join(d,".claude-plugin","plugin.json"),"utf8"));',
-  'if(m.name!=="agentex")return null;return{d:d,v:String(m.version||"0"),t:fs.statSync(d).mtimeMs};}catch(x){return null;}}',
+  'if(m.name!=="agentex"&&m.name!=="qa-pilot")return null;return{d:d,v:String(m.version||"0"),t:fs.statSync(d).mtimeMs};}catch(x){return null;}}',
   'function ls(p){try{return fs.readdirSync(p).map(function(n){return path.join(p,n);});}catch(x){return [];}}',
   'function c(x,y){var u=x.v.split("."),w=y.v.split(".");for(var i=0;i<Math.max(u.length,w.length);i++){',
   'var d=(parseInt(u[i],10)||0)-(parseInt(w[i],10)||0);if(d)return d;}return x.t-y.t;}',

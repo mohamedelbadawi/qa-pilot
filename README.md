@@ -1,8 +1,30 @@
+# QA Pilot
+
+> **QA Pilot is a fork of [AgenTeX](https://github.com/MhmdElGazzar/agentex) by Mohamed Elgazzar** (MIT), adding `/story-to-test`: Jira story → gap review → your answers → test cases you pick → created on Jira → executed. Everything else below is AgenTeX and works the same.
+
+## Story to test (new in QA Pilot)
+
+```
+/story-to-test PROJ-123 https://your-app.example.com
+```
+
+1. **Context** — reads the story, its parent **epic**, linked issues and sub-tasks (`story_context.js`, read-only).
+2. **Gap review** — ambiguity, missing negative paths and states, data rules, conflicts with the epic, blocked dependencies, testability.
+3. **Your answers** — all questions in **one** round; unanswered gaps stay open, never assumed.
+4. **Draft test cases** — from the acceptance criteria plus your answers, each tagged with what it covers.
+5. **You pick** which cases to create on Jira — one screen, one approval, nothing written before it.
+6. **Spec** — the chosen cases become `test/<KEY>/<KEY>.md` (`cases_to_spec.js`), each scenario tagged with its Jira key.
+7. **Execute** — `/execute-test <KEY>/`, with the usual checkpoints, evidence and report.
+
+Needs a `jira` block in `config/project.json` and `JIRA_EMAIL` + `JIRA_API_TOKEN` in `.env` (the `/init-test` wizard sets both). Details: [skills/story-to-test/SKILL.md](./skills/story-to-test/SKILL.md).
+
+---
+
 # AgenTeX
 
 **Agentic QA for Claude Code — an agent plans, runs, and reports your tests so you don't click through them by hand.**
 
-[![Version](https://img.shields.io/badge/version-0.28.1-blue.svg)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.29.0-blue.svg)](./CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](./LICENSE)
 [![Claude Code Plugin](https://img.shields.io/badge/Claude%20Code-Plugin-8A2BE2.svg)](https://docs.anthropic.com/en/docs/claude-code)
 [![Playwright](https://img.shields.io/badge/Playwright-CLI-2EAD33.svg?logo=playwright&logoColor=white)](https://www.npmjs.com/package/@playwright/cli)
@@ -22,8 +44,8 @@ New here? **[Getting Started](./docs/getting-started.md)** walks you through ins
 → `/init-test` → permissions → first run. The short version:
 
 ```
-/plugin marketplace add MhmdElGazzar/elgazzar-plugins
-/plugin install agentex@elgazzar-plugins
+/plugin marketplace add mohamedelbadawi/qa-pilot
+/plugin install qa-pilot@qa-pilot
 /init-test
 /execute-test https://example.com
 ```
@@ -54,7 +76,7 @@ See [docs/](./docs/) for the full reference on any feature.
 
 ### What you run, and what it uses
 
-11 commands, 17 skills and 3 subagents. Solid arrows: a command runs a skill. Dotted arrows: work handed to a subagent.
+12 commands, 18 skills and 3 subagents. Solid arrows: a command runs a skill. Dotted arrows: work handed to a subagent.
 
 ```mermaid
 flowchart LR
@@ -68,6 +90,7 @@ flowchart LR
     c_execute_test["/execute-test"]
     c_import_swagger["/import-swagger"]
     c_init_test["/init-test"]
+    c_story_to_test["/story-to-test"]
     c_test_endpoints["/test-endpoints"]
     c_update_agentex["/update-agentex"]
   end
@@ -77,6 +100,7 @@ flowchart LR
     s_define_flow["define-flow"]
     s_endpoint_testing["endpoint-testing"]
     s_mobile_testing["mobile-testing"]
+    s_story_to_test["story-to-test"]
     s_swagger_import["swagger-import"]
     s_task_estimation["task-estimation"]
     s_test_design["test-design"]
@@ -106,6 +130,7 @@ flowchart LR
   c_execute_test --> s_browser_driver
   c_execute_test --> s_test_execution
   c_import_swagger --> s_swagger_import
+  c_story_to_test --> s_story_to_test
   c_test_endpoints --> s_endpoint_testing
   s_endpoint_testing -.-> a_api_executor
   s_endpoint_testing -.-> a_qa_executor
@@ -130,9 +155,11 @@ flowchart LR
   s_extent_report["extent-report"]
   s_mobile_testing["mobile-testing"]
   s_optimize_login["optimize-login"]
+  s_story_to_test["story-to-test"]
   s_swagger_import["swagger-import"]
   s_test_design["test-design"]
   s_test_execution["test-execution"]
+  s_tracker_ops["tracker-ops"]
   s_ui_check["ui-check"]
   s_browser_driver --> s_optimize_login
   s_browser_driver --> s_test_execution
@@ -147,6 +174,10 @@ flowchart LR
   s_mobile_testing --> s_db_integration
   s_mobile_testing --> s_extent_report
   s_optimize_login --> s_browser_driver
+  s_story_to_test --> s_bug_report_azure
+  s_story_to_test --> s_test_design
+  s_story_to_test --> s_test_execution
+  s_story_to_test --> s_tracker_ops
   s_test_execution --> s_browser_driver
   s_test_execution --> s_extent_report
   s_test_execution --> s_ui_check
