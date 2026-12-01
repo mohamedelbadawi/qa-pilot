@@ -270,6 +270,33 @@ function req(base, method, p, { body, token } = {}) {
     assert.ok(fs.existsSync(path.join(folder, 'config', 'project.json')), 'the project files are untouched');
   });
 
+  await test('new project: missing parent folders are created', async () => {
+    const deep = path.join(tmp('qa-pilot-deep-'), 'QA-Projects', 'team', 'my-app');
+    const r = await req(base, 'POST', '/api/projects', { token: T, body: { path: deep, create: true } });
+    assert.strictEqual(r.status, 201, r.text);
+    assert.ok(fs.statSync(deep).isDirectory());
+    await req(base, 'POST', `/api/projects/${r.json.id}/remove`, { token: T });
+  });
+
+  await test('started from an empty non-project folder: the Projects page offers it, once', async () => {
+    const launch = tmp('qa-pilot-launch-');
+    const h2 = createHub({ projectRoot: launch, port: 0, spawn: fakeSpawn([]), fetch: jira });
+    const b2 = new URL(await h2.listen()).origin;
+    assert.strictEqual(h2.startProject, null, 'an empty folder is not opened as a project by itself');
+    const p1 = (await req(b2, 'GET', '/api/projects', { token: h2.token })).json;
+    assert.deepStrictEqual(p1.launchDir, { path: path.resolve(launch), empty: true });
+    const add = await req(b2, 'POST', '/api/projects', { token: h2.token, body: { path: p1.launchDir.path, create: true } });
+    assert.strictEqual(add.status, 201, add.text);
+    assert.strictEqual((await req(b2, 'GET', '/api/projects', { token: h2.token })).json.launchDir, null, 'no offer once it is a project');
+    await req(b2, 'POST', `/api/projects/${add.json.id}/remove`, { token: h2.token });
+    await h2.close();
+    const fakeHome = tmp('qa-pilot-home2-');
+    const h3 = createHub({ projectRoot: fakeHome, home: fakeHome, port: 0, spawn: fakeSpawn([]), fetch: jira });
+    const b3 = new URL(await h3.listen()).origin;
+    assert.strictEqual((await req(b3, 'GET', '/api/projects', { token: h3.token })).json.launchDir, null, 'the home folder is never offered');
+    await h3.close();
+  });
+
   await hub.close();
   console.log(`\n${failures.length ? `${failures.length} FAILED, ` : ''}${passed} passed`);
   process.exitCode = failures.length ? 1 : 0;
