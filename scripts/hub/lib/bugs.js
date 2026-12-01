@@ -154,7 +154,7 @@ function createBugs({ store, emit = () => {}, claudeBin, spawn, env, fetch, find
         'attachments: copy paths ONLY from that defect\'s "evidence" list; an empty list is fine.',
       ].join('\n');
       const { child, done } = runClaude(
-        { prompt, jsonSchema: BUGS_SCHEMA, tools: '', model: settings.model || undefined, maxBudgetUsd: settings.maxBudgetUsd },
+        { prompt, jsonSchema: BUGS_SCHEMA, tools: '', ...store.modelFor('bugs'), maxBudgetUsd: settings.maxBudgetUsd },
         { cwd: root, claudeBin, spawn, env, onLine: (l) => log(runId, l) },
       );
       running.set(runId, child);
