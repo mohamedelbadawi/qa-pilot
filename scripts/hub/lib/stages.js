@@ -369,17 +369,19 @@ function createPipeline({ store, emit = () => {}, claudeBin = 'claude', spawn, e
     },
 
     // Run any suite folder under test/ (also used by the Suites page).
-    runSuite(suite, { mode, key = null } = {}) {
+    runSuite(suite, { mode, key = null, specs = null } = {}) {
       if (!SUITE_RE.test(String(suite)) || String(suite).includes('..')) throw httpError(400, `bad suite name "${suite}"`);
       if (!fs.existsSync(path.join(root, 'test', suite))) throw httpError(404, `test/${suite} does not exist`);
       const settings = store.settings();
       const runMode = mode === 'sequential' || mode === 'parallel' ? mode : settings.runMode;
+      const onlySpecs = Array.isArray(specs) ? [...new Set(specs.map(String))].filter((f) => /^test\/[^\0]+\.md$/.test(f) && !f.includes('..') && fs.existsSync(path.join(root, f))) : null;
+      if (Array.isArray(specs) && !onlySpecs.length) throw httpError(400, 'none of those spec files exist any more');
       const jobKey = key || store.createStory(`SUITE-${(hashOf(suite).replace(/\D/g, '') || '1').slice(0, 6)}`, { title: `Suite ${suite}`, suiteOnly: suite }).key;
       const startedAt = Date.now();
       begin(jobKey, 'run');
-      log(jobKey, 'run', `▶ Claude is running test/${suite} (${runMode}, autonomous)`);
+      log(jobKey, 'run', `▶ Claude is running test/${suite}${onlySpecs ? ` — only ${onlySpecs.length} spec file(s) that failed` : ''} (${runMode}, autonomous)`);
       claudeStage(jobKey, 'run', {
-        prompt: prompts.runPrompt({ suite, pluginRoot: PLUGIN_ROOT, mode: runMode, target: settings.targetUrl, environment: settings.environment }),
+        prompt: prompts.runPrompt({ suite, pluginRoot: PLUGIN_ROOT, mode: runMode, target: settings.targetUrl, environment: settings.environment, specs: onlySpecs }),
         allowedTools: prompts.RUN_ALLOWED_TOOLS,
         disallowedTools: prompts.RUN_DISALLOWED_TOOLS,
         permissionMode: 'acceptEdits',
@@ -436,6 +438,7 @@ function listRuns(root) {
       environment: s && s.run ? s.run.environment : null,
       summary: s ? s.summary : null,
       defects: s && Array.isArray(s.defects) ? s.defects.map((d) => ({ id: d.id, title: d.title, severity: d.severity, scenario: d.scenario })) : [],
+      cases: s && Array.isArray(s.testCases) ? s.testCases.map((t) => ({ name: t.name, spec: t.spec || null, status: t.status })) : [],
       report: has('extent-report.html') ? `${dir}/extent-report.html` : null,
       markdown: has('report.md') ? `${dir}/report.md` : null,
     };
