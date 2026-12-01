@@ -37,7 +37,7 @@ const MIME = {
   '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.log': 'text/plain; charset=utf-8', '.txt': 'text/plain; charset=utf-8',
 };
 
-function createHub({ projectRoot = null, port = 7380, token = crypto.randomBytes(24).toString('hex'), claudeBin = 'claude', spawn, env = process.env, fetch, home, prepareRun } = {}) {
+function createHub({ projectRoot = null, port = 7380, token = crypto.randomBytes(24).toString('hex'), claudeBin = 'claude', spawn, env = process.env, fetch, home, prepareRun, browser } = {}) {
   const registry = createRegistry({ env, pluginRoot: PLUGIN_ROOT });
   const clients = new Set();
   const emit = (ev) => {
@@ -71,7 +71,7 @@ function createHub({ projectRoot = null, port = 7380, token = crypto.randomBytes
     const store = createStore(p.path);
     store.recoverInterrupted();
     const pemit = (ev) => emit({ ...ev, pid });
-    const pipeline = createPipeline({ store, emit: pemit, claudeBin, spawn, env, fetch, ...(prepareRun ? { prepare: prepareRun } : {}) });
+    const pipeline = createPipeline({ store, emit: pemit, claudeBin, spawn, env, fetch, ...(prepareRun ? { prepare: prepareRun } : {}), ...(browser ? { browser } : {}) });
     const findStoryForRun = (runDir) => {
       const st = store.listStories().find((s) => s.stages.run && s.stages.run.runDir === runDir && !s.suiteOnly);
       return st ? st.key : null;
@@ -182,7 +182,8 @@ function createHub({ projectRoot = null, port = 7380, token = crypto.randomBytes
       let summary = null;
       try { if (runDir) summary = JSON.parse(fs.readFileSync(path.join(c.root, runDir, 'run-summary.json'), 'utf8')); } catch { /* not written yet */ }
       const finished = rs.status === 'done' || rs.status === 'failed';
-      liveView = liveLib.buildLive({ L, progress: art('progress'), summary, finished, filed: runDir ? c.bugs.filedByDefect(path.basename(runDir)) : [] });
+      const runFolder = runDir || (L.runDir || null);
+      liveView = liveLib.buildLive({ L, progress: art('progress'), summary, finished, filed: runDir ? c.bugs.filedByDefect(path.basename(runDir)) : [], runDir: runFolder, shots: liveLib.screenshotsIn(c.root, runFolder) });
       if (liveView) liveView.runId = runDir ? path.basename(runDir) : null;
     }
     return {

@@ -126,7 +126,7 @@ function createBugs({ store, emit = () => {}, claudeBin, spawn, env, fetch, find
       return {
         runId, summary,
         defects: (summary.defects || []).map((d, i) => ({ ...d, key: String(d.id != null ? d.id : i + 1), evidence: evidenceFor(runDir, d), testCaseKey: live.testCaseKeyFor(root, summary, d) })),
-        scenarios: live.buildLive({ L: { rows: runRows(summary) }, summary, filed: filedByDefect(runId), finished: true }),
+        scenarios: live.buildLive({ L: { rows: runRows(summary) }, summary, filed: filedByDefect(runId), finished: true, runDir: `executions/${runId}`, shots: live.screenshotsIn(root, `executions/${runId}`) }),
         parentGuess: guessParent(runId, summary),
         defaults: { assignedTo: (cfg.jira && cfg.jira.assignee) || '', linkType: (cfg.jira && cfg.jira.bugLinkType) || '' },
         running: running.has(runId),
