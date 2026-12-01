@@ -1,0 +1,32 @@
+---
+name: hub
+description: "Open the QA Pilot Hub — a local dashboard that runs the whole Jira story-to-test flow from the browser (gap review, your answers, test cases, Jira approval, spec, execution) and tracks every story, run and defect. Usage: /agentex:hub [--port=7380]"
+disable-model-invocation: true
+---
+
+> **AgenTeX on Devin.** `<agentex-root>` stands for this plugin's install folder: `../..` from the folder this file is in. Resolve it to an absolute path before you run or read anything that uses it. When a step says to dispatch a bundled agent (`qa-executor`, `api-executor`, `mobile-qa-executor`), start it as a subagent; ask the user anything you need before dispatching, because subagents cannot ask.
+
+Start the QA Pilot Hub for the current project.
+
+Arguments: (the argument text the user typed after the command's name)
+
+1. Run it from the project root (where `config/` and `test/` live), in the background — it is a
+   long-running local server:
+
+   ```
+   node "<agentex-root>/scripts/hub/server.js" (the argument text the user typed after the command's name)
+   ```
+
+   It prints `open: http://127.0.0.1:<port>/?t=<token>` and opens the browser itself. Relay that
+   link to the user; the token in it is what lets their browser use the hub, so do not shorten it.
+   `port … is in use` → offer `--port=7381`. Exit 1 "run this from your project folder" → the
+   current folder is the plugin itself; ask for the project folder.
+2. Tell the user, in one short paragraph:
+   - everything happens in the browser: pick a Jira story, run the gap review, answer the
+     questions, pick and approve test cases for Jira, generate the spec, run the tests, open
+     the reports;
+   - stages marked "runs Claude in the background" use their own Claude Code login and the
+     per-stage budget set on the Setup page — they should press **Check** on that page once;
+   - nothing is written to Jira until they press **Approve and create on Jira** on the plan.
+3. Do not drive the hub yourself and do not poll it. The user stops it with Ctrl+C, or you stop
+   the background process when they ask.
