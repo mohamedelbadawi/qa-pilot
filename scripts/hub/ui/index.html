@@ -243,6 +243,7 @@ let PID = localStorage.getItem('qaPilotProject') || null; // current project id
 let PROJECTS = null;         // last /api/projects
 let OV = null;               // last project overview
 let STORY = null;            // last story view
+let JIRA_CHOICES = null;     // project-scoped create choices
 let view = { name: 'overview' };
 let selStage = null;         // selected stage tab on the story page
 const draft = { answers: {}, pick: null, jira: {}, spec: null };
@@ -317,7 +318,7 @@ function route() {
 }
 window.addEventListener('hashchange', route);
 
-function setProject(id) { JIRA_TEST = null; PID = id; localStorage.setItem('qaPilotProject', id); OV = null; STORY = null; searchResults = null; }
+function setProject(id) { JIRA_TEST = null; JIRA_CHOICES = null; PID = id; localStorage.setItem('qaPilotProject', id); OV = null; STORY = null; searchResults = null; }
 async function refresh() {
   try {
     if (view.name === 'projects' || !PID) {
@@ -328,6 +329,10 @@ async function refresh() {
     }
     OV = await api('/api/overview');
     if (view.name === 'story') STORY = await api(`/api/stories/${encodeURIComponent(view.key)}`);
+    if (view.name === 'story' && STORY.cases && !JIRA_CHOICES) {
+      try { JIRA_CHOICES = await api('/api/jira/choices'); }
+      catch (e) { JIRA_CHOICES = { error: e.message }; }
+    }
     if (view.name === 'run') RUN = await api(`/api/runs/${encodeURIComponent(view.runId)}`);
     if (view.name === 'setup') SETUP = await api('/api/setup');
     if (view.name === 'data') DATA = await api('/api/test-data');
@@ -586,13 +591,19 @@ function casesPanel(s, stage) {
   if (!draft.pick) draft.pick = new Set(s.selection ? s.selection.ids : doc.cases.map((c) => c.id));
   const plan = s.plan && !s.plan.documentOnly ? s.plan : null;
   const blocked = plan && !plan.ok ? (plan.out.blocked || []) : [];
-  const opt = (reason) => (blocked.find((b) => b.reason === reason) || {}).options || null;
-  const typeOpts = opt('missing-artifact-type') || opt('artifact-type-not-found');
-  const linkOpts = opt('missing-link-type') || opt('link-type-not-found');
+  const choices = JIRA_CHOICES && !JIRA_CHOICES.error ? JIRA_CHOICES : null;
   const sel = s.selection || {};
   const j = draft.jira;
   const val = (k) => (j[k] !== undefined ? j[k] : sel[k] || '');
-  const optionList = (opts, cur) => opts.map((o) => { const name = typeof o === 'string' ? o : o.name; return `<option ${cur === name ? 'selected' : ''} value="${esc(name)}">${esc(name)}${o.subtask ? ' (sub-task)' : ''}</option>`; }).join('');
+  const type = val('artifactType');
+  const link = j.linkType !== undefined ? j.linkType : sel.linkType || (choices && choices.configuredLinkType) || '';
+  const configuredAssignee = sel.assignee || (choices && choices.configuredAssignee) || '';
+  const matchingAssignee = choices && configuredAssignee && choices.assignees.find((u) => u.emailAddress && u.emailAddress.toLowerCase() === configuredAssignee.toLowerCase());
+  const assigneeId = j.assigneeAccountId !== undefined ? j.assigneeAccountId : sel.unassigned ? '' : sel.assigneeAccountId || (matchingAssignee && matchingAssignee.accountId) || '';
+  const subtask = Boolean(choices && choices.issueTypes.find((x) => x.name === type && x.subtask));
+  const canValidate = Boolean(choices && choices.issueTypes.some((x) => x.name === type) &&
+    (subtask || (!choices.linkTypeError && choices.linkTypes.some((x) => x.name === link))));
+  const choiceError = JIRA_CHOICES && (JIRA_CHOICES.error || [JIRA_CHOICES.linkTypeError, JIRA_CHOICES.assigneeError].filter(Boolean).join(' · '));
   return `<div class="card"><div class="row spread"><h2>${doc.cases.length} drafted test cases</h2><div class="row">${runBtn('Draft again', 'cases', false)}</div></div>
     ${doc.uncovered && doc.uncovered.length ? `<div class="banner warn"><b>Not covered:</b> ${doc.uncovered.map(esc).join(' · ')}</div>` : ''}
     <div class="row" style="margin-bottom:8px"><button class="btn small" onclick="pickAll(true)">Select all</button><button class="btn small" onclick="pickAll(false)">Select none</button><span class="muted">${draft.pick.size} picked</span></div>
@@ -605,25 +616,31 @@ function casesPanel(s, stage) {
     ${s.uat && s.uat.status === 'failed' ? `<div class="banner warn">${esc(s.uat.error || 'UAT review returned no journeys')}</div>` : ''}
     ${s.uat && s.uat.status === 'done' ? s.uat.journeys.map((j) => `<div class="tcrow"><b>${esc(j.title)}</b> · ${esc(j.persona)} <span class="muted">${esc(j.outcome)}</span><div class="muted">${j.coveredBy.length ? `Covered by case ${j.coveredBy.map((n) => `#${n}`).join(', ')}` : 'No existing case covers the whole journey'}</div>${j.coveredBy.length ? '' : `<button class="btn small" data-add-uat="${j.id}">Add as a test case</button>`}</div>`).join('') : ''}</div>
   <div class="card" style="margin-top:14px"><h2>Create on Jira</h2>
-    <p class="muted">Jira has no native Test Case type, so pick which issue type to create and how to link each one to ${esc(s.key)}. Validating is a dry run: nothing is written.</p>
+    <p class="muted">Jira has no native Test Case type. Choose a work item type from this project and how to link each case to ${esc(s.key)}. Validating is a dry run: nothing is written.</p>
+    ${choiceError ? `<div class="banner warn">Some Jira choices could not be loaded: ${esc(choiceError)} <button class="btn small" id="retryJiraChoices">Retry</button></div>` : ''}
     <div class="formgrid">
-      <label class="f">Issue type${typeOpts ? '' : '<span>e.g. Task, Test, Sub-task</span>'}${typeOpts ? `<select id="jType"><option value="">— choose —</option>${optionList(typeOpts, val('artifactType'))}</select>` : `<input type="text" id="jType" value="${esc(val('artifactType'))}">`}</label>
-      <label class="f">Link type${linkOpts ? '' : '<span>e.g. Relates (sub-tasks need none)</span>'}${linkOpts ? `<select id="jLink"><option value="">— choose —</option>${optionList(linkOpts, val('linkType'))}</select>` : `<input type="text" id="jLink" value="${esc(val('linkType'))}">`}</label>
-      <label class="f">Assignee email<span>optional if set in config</span><input type="text" id="jAssignee" value="${esc(val('assignee'))}"></label>
+      <label class="f">Work item type<span>Available in ${esc(OV.setup.jira.project || 'this project')}</span><select id="jType" ${choices ? '' : 'disabled'}><option value="">— choose —</option>${choices ? choices.issueTypes.map((x) => `<option value="${esc(x.name)}" data-subtask="${x.subtask ? 'true' : 'false'}" ${type === x.name ? 'selected' : ''}>${esc(x.name)}${x.subtask ? ' (sub-task)' : ''}</option>`).join('') : ''}</select></label>
+      <label class="f">Link type<span id="jLinkHint">${subtask ? 'Not needed for sub-tasks' : 'How the case links to the story'}</span><select id="jLink" ${!choices || subtask || choices.linkTypeError ? 'disabled' : ''}><option value="">— choose —</option>${choices ? choices.linkTypes.map((x) => `<option value="${esc(x.name)}" ${link === x.name ? 'selected' : ''}>${esc(x.name)}</option>`).join('') : ''}</select></label>
+      <label class="f">Assignee<span>Users assignable in this project</span><select id="jAssignee" ${choices ? '' : 'disabled'}><option value="" ${!assigneeId ? 'selected' : ''}>Unassigned</option>${choices ? choices.assignees.map((u) => `<option value="${esc(u.accountId)}" ${assigneeId === u.accountId ? 'selected' : ''}>${esc(u.displayName)} · ${esc(u.emailAddress || u.accountId.slice(-6))}</option>`).join('') : ''}</select></label>
     </div>
+    ${choices && !choices.issueTypes.length ? '<p class="muted">Jira returned no work item types for this project. Check the project setup and retry.</p>' : ''}
+    ${choices && !choices.linkTypes.length && !choices.linkTypeError ? '<p class="muted">Jira returned no link types. Only sub-task work item types can be validated.</p>' : ''}
+    ${choices && !choices.assignees.length && !choices.assigneeError ? '<p class="muted">No assignable users were returned by Jira. You can leave the cases Unassigned.</p>' : ''}
     ${blocked.length ? `<div class="banner warn" style="margin-top:12px"><b>The dry run needs your input:</b><ul style="margin:6px 0 0">${blocked.map((b) => `<li>${esc(blockedText(b))}</li>`).join('')}</ul></div>` : ''}
-    <div class="row" style="margin-top:12px"><button class="btn primary" id="valBtn" ${STORY.running ? 'disabled' : ''}>Validate ${draft.pick.size} cases (dry run)</button><button class="btn" id="docBtn">Document only — skip Jira</button></div>
+    <div class="row" style="margin-top:12px"><button class="btn primary" id="valBtn" ${STORY.running || !canValidate ? 'disabled' : ''}>Validate ${draft.pick.size} cases (dry run)</button><button class="btn" id="docBtn">Document only — skip Jira</button></div>
     ${plan && plan.ok ? `<div class="banner info" style="margin-top:12px">Plan ready — review and approve it in <a href="#" onclick="selStage='create';render();return false">Create on Jira</a>.</div>` : ''}
     ${s.plan && s.plan.documentOnly ? `<div class="banner info" style="margin-top:12px">Document only: nothing will be written to Jira. Continue to <a href="#" onclick="selStage='spec';render();return false">Spec</a>.</div>` : ''}
   </div>`;
 }
 const BLOCKED_TEXT = {
-  'missing-artifact-type': 'Choose the Jira issue type to create for each test case (Jira has no built-in Test Case type).',
-  'artifact-type-not-found': 'That issue type does not exist in this Jira project — choose one from the list.',
+  'missing-artifact-type': 'Choose a work item type from this Jira project.',
+  'artifact-type-not-found': 'That work item type is no longer available in this Jira project — choose another.',
   'missing-link-type': 'Choose how each test case links to the story (Relates is the usual choice).',
   'link-type-not-found': 'That link type does not exist on this Jira site — choose one from the list.',
-  'missing-assignee': 'Enter the assignee\'s email, or set jira.assignee in config/project.json.',
-  'assignee-resolution-failed': 'The assignee email could not be found on Jira — check it.',
+  'missing-assignee': 'Choose an assignee or Unassigned.',
+  'assignee-not-assignable': 'That user can no longer be assigned work in this project — choose another or Unassigned.',
+  'assignee-resolution-failed': 'Jira could not check the selected assignee — retry the dry run.',
+  'conflicting-assignee': 'Choose an assignee or Unassigned, not both.',
   'duplicate-title': 'A Jira issue with the same title already exists',
   'duplicate-title-in-spec': 'Two picked cases have the same title — edit one of them.',
   'bad-steps': 'A case has a check step without an expected result — edit its steps.',
@@ -637,7 +654,13 @@ function blockedText(b) {
 }
 function togglePick(id) { draft.pick.has(id) ? draft.pick.delete(id) : draft.pick.add(id); render(); }
 function pickAll(on) { draft.pick = new Set(on ? STORY.cases.cases.map((c) => c.id) : []); render(); }
-function readJira() { draft.jira = { artifactType: document.getElementById('jType').value.trim(), linkType: document.getElementById('jLink').value.trim(), assignee: document.getElementById('jAssignee').value.trim() }; return draft.jira; }
+function readJira() {
+  const id = document.getElementById('jAssignee').value;
+  const link = document.getElementById('jLink');
+  draft.jira = { artifactType: document.getElementById('jType').value, linkType: link.disabled ? '' : link.value,
+    assigneeAccountId: id || null, unassigned: !id };
+  return draft.jira;
+}
 async function editCase(id) {
   const c = STORY.cases.cases.find((x) => x.id === id);
   const text = c.steps.map((x) => (x.type === 'validate' ? `CHECK: ${x.text} => ${x.expected}` : `DO: ${x.text}`)).join('\n');
@@ -703,7 +726,25 @@ function wireStage(stage, s) {
       if (ok) { selStage = 'answers'; render(); }
     };
   }
-  ['jType', 'jLink', 'jAssignee'].forEach((id) => { const el = document.getElementById(id); if (el) { el.oninput = readJira; el.onchange = readJira; } });
+  const typeSelect = document.getElementById('jType');
+  if (typeSelect) typeSelect.onchange = () => {
+    const linkSelect = document.getElementById('jLink');
+    const subtask = typeSelect.selectedOptions[0]?.dataset.subtask === 'true';
+    linkSelect.disabled = subtask || !!JIRA_CHOICES?.linkTypeError;
+    if (subtask) linkSelect.value = '';
+    document.getElementById('jLinkHint').textContent = subtask ? 'Not needed for sub-tasks' : 'How the case links to the story';
+    document.getElementById('valBtn').disabled = !!STORY.running || !typeSelect.value || (!subtask && !linkSelect.value);
+    readJira();
+  };
+  const linkSelect = document.getElementById('jLink');
+  if (linkSelect) linkSelect.onchange = () => {
+    document.getElementById('valBtn').disabled = !!STORY.running || !typeSelect.value || !linkSelect.value;
+    readJira();
+  };
+  const assigneeSelect = document.getElementById('jAssignee');
+  if (assigneeSelect) assigneeSelect.onchange = readJira;
+  const retryChoices = document.getElementById('retryJiraChoices');
+  if (retryChoices) retryChoices.onclick = () => { JIRA_CHOICES = null; refresh(); };
   ['specTarget', 'specEnv'].forEach((id) => { const el = document.getElementById(id); if (el) el.oninput = el.onchange = () => { draft.spec = { target: document.getElementById('specTarget').value, environment: document.getElementById('specEnv').value }; }; });
   const val = document.getElementById('valBtn');
   const uat = document.getElementById('uatBtn');
@@ -1080,7 +1121,8 @@ function wireSetup() {
       else if (k.startsWith('jira.')) o.jira[k.slice(5)] = v;
       else o[k] = v;
     }
-    await act(() => api('/api/quick-settings', { method: 'PUT', body: o }), 'Settings saved');
+    const saved = await act(() => api('/api/quick-settings', { method: 'PUT', body: o }), 'Settings saved');
+    if (saved) JIRA_CHOICES = null;
   };
   const mobileForm = document.getElementById('mobileForm');
   if (mobileForm) mobileForm.onsubmit = async (e) => {
@@ -1100,7 +1142,8 @@ function wireSetup() {
     e.preventDefault(); const inp = f.querySelector('input'); const value = inp.value;
     if (!value) { toast('Type a value first', true); return; }
     inp.value = '';
-    await act(() => api('/api/secrets', { method: 'PUT', body: { name: f.dataset.secret, value } }), `${f.dataset.secret} saved`);
+    const saved = await act(() => api('/api/secrets', { method: 'PUT', body: { name: f.dataset.secret, value } }), `${f.dataset.secret} saved`);
+    if (saved) JIRA_CHOICES = null;
   }; });
   const jt = document.getElementById('jiraTest');
   if (jt) jt.onclick = async () => {
