@@ -36,9 +36,10 @@ const RULES = [
     message: 'The test browser is not installed in this project yet.',
     fix: { label: 'Open Setup → Install browser', href: '#/setup' },
   })],
-  [/usage limit|rate limit|too many requests/i, () => ({
-    message: 'Your Claude usage limit was reached. Wait for it to reset, then run the step again.',
-  })],
+  [/session limit|usage limit|hit your limit|rate limit|too many requests/i, (m, text) => {
+    const when = /resets\s+([^·\n]+?)(?:\s*·|$)/i.exec(text || '');
+    return { message: `Your Claude usage limit was reached${when ? ` — it resets ${when[1].trim()}` : ''}. Run the step again after that.` };
+  }],
   [/must be an? Story|not a "Story"/i, (m) => ({
     message: 'That key is not a Story in Jira. Pick a Story, or change the story issue type in Setup.',
     fix: { label: 'Open Setup → Project settings', href: '#/setup' },
@@ -55,7 +56,7 @@ function friendly(raw) {
   const text = String(raw == null ? '' : raw);
   for (const [re, make] of RULES) {
     const m = re.exec(text);
-    if (m) return { ...make(m), detail: text };
+    if (m) return { ...make(m, text), detail: text };
   }
   return { message: text, detail: null };
 }

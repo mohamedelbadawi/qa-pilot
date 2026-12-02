@@ -1,0 +1,77 @@
+'use strict';
+// Named suites reference scenario IDs in the original specs; no copied specs to drift.
+const fs = require('node:fs');
+const path = require('node:path');
+const live = require('./live.js');
+
+const NAMES = ['smoke', 'regression'];
+const fileFor = (root) => path.join(root, 'test', 'suites.json');
+const fail = (message) => { const e = new Error(message); e.status = 400; return e; };
+
+function catalog(root) {
+  const testRoot = path.join(root, 'test');
+  let dirs = [];
+  try { dirs = fs.readdirSync(testRoot, { withFileTypes: true }); } catch { return []; }
+  const specs = [];
+  for (const dir of dirs) {
+    if (!dir.isDirectory() || dir.name.startsWith('.')) continue;
+    for (const file of fs.readdirSync(path.join(testRoot, dir.name))) {
+      if (!file.endsWith('.md') || file === 'README.md') continue;
+      specs.push(`test/${dir.name}/${file}`);
+    }
+  }
+  const stateful = new Set(specs.filter((spec) => {
+    try { return live.scenarioBlocks(fs.readFileSync(path.join(root, spec), 'utf8')).stateful; } catch { return false; }
+  }));
+  return live.scenariosFor(root, specs).map((r) => ({ id: r.id, spec: r.spec, n: r.n, name: r.name, jira: r.jira, stateful: stateful.has(r.spec) }));
+}
+
+function read(root) {
+  let value = {};
+  try { value = JSON.parse(fs.readFileSync(fileFor(root), 'utf8')); } catch { /* no saved suites */ }
+  const allowed = new Set(catalog(root).map((r) => r.id));
+  return Object.fromEntries(NAMES.map((name) => [name, [...new Set((Array.isArray(value[name]) ? value[name] : []).filter((id) => allowed.has(id)))] ]));
+}
+
+function save(root, name, ids) {
+  if (!NAMES.includes(name)) throw fail('suite must be smoke or regression');
+  if (!Array.isArray(ids)) throw fail('cases must be a list of scenario IDs');
+  const rows = catalog(root);
+  const allowed = new Set(rows.map((r) => r.id));
+  const selected = [...new Set(ids.map(String))];
+  const invalid = selected.filter((id) => !allowed.has(id));
+  if (invalid.length) throw fail(`unknown scenario: ${invalid[0]}`);
+  for (const spec of new Set(rows.filter((r) => r.stateful).map((r) => r.spec))) {
+    const all = rows.filter((r) => r.spec === spec).map((r) => r.id);
+    const chosen = all.filter((id) => selected.includes(id));
+    if (chosen.length && chosen.length !== all.length) throw fail(`stateful spec ${spec} must be selected as a whole`);
+  }
+  const next = { ...read(root), [name]: selected };
+  fs.mkdirSync(path.dirname(fileFor(root)), { recursive: true });
+  const tmp = `${fileFor(root)}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, `${JSON.stringify(next, null, 2)}\n`);
+  fs.renameSync(tmp, fileFor(root));
+  return next;
+}
+
+function selection(root, name) {
+  if (!NAMES.includes(name)) throw fail('suite must be smoke or regression');
+  const ids = read(root)[name];
+  if (!ids.length) throw fail(`${name} has no selected cases`);
+  const rows = catalog(root);
+  for (const spec of new Set(rows.filter((r) => r.stateful).map((r) => r.spec))) {
+    const all = rows.filter((r) => r.spec === spec).map((r) => r.id);
+    const chosen = all.filter((id) => ids.includes(id));
+    if (chosen.length && chosen.length !== all.length) throw fail(`stateful spec ${spec} must be selected as a whole`);
+  }
+  const bySpec = new Map();
+  for (const id of ids) {
+    const at = id.lastIndexOf('#');
+    const spec = id.slice(0, at);
+    if (!bySpec.has(spec)) bySpec.set(spec, new Set());
+    bySpec.get(spec).add(Number(id.slice(at + 1)));
+  }
+  return bySpec;
+}
+
+module.exports = { NAMES, catalog, read, save, selection };
