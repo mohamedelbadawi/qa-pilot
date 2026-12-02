@@ -19,7 +19,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { STAGES } = require('./store.js');
+const { STAGES, readJson, writeJsonAtomic } = require('./store.js');
 const prompts = require('./prompts.js');
 const { runClaude } = require('./claude_runner.js');
 const { spawnSync } = require('node:child_process');
@@ -127,11 +127,18 @@ function coverageReport(brief, cases) {
   };
 }
 
+function createWasRejected(entry) {
+  const legacyStatus = /^createWorkItem failed: HTTP (\d{3})\b/.exec(entry.reason || '')?.[1];
+  const status = entry.httpStatus ?? Number(legacyStatus);
+  return status >= 400 && status < 500 && status !== 408;
+}
+
 function hashOf(obj) { return crypto.createHash('sha256').update(JSON.stringify(obj)).digest('hex').slice(0, 16); }
 
 function createPipeline({ store, emit = () => {}, claudeBin = 'claude', spawn, env = process.env, fetch, prepare = prepareRun, browser = realBrowser } = {}) {
   const root = store.projectRoot;
   const jobs = new Map(); // key → { stage, child, startedAt }
+  const jiraWrites = new Set();
 
   const log = (key, stage, line) => {
     const stamp = new Date().toISOString().slice(11, 19);
@@ -194,14 +201,14 @@ function createPipeline({ store, emit = () => {}, claudeBin = 'claude', spawn, e
   // its own short session with only that scenario's text, records the verdict live, carries
   // site-wide issues forward as known, keeps the whole run within its budget, and writes
   // run-summary.json, report.md and the HTML report itself.
-  async function runEfficient(jobKey, { prep, specFiles, settings, progressRel, single = false, selected = null }) {
+  async function runEfficient(jobKey, { prep, specFiles, settings, progressRel, single = false, selected = null, hub }) {
     const t0 = Date.now();
     const job = { stage: 'run', child: null, startedAt: t0, cancelled: false };
     jobs.set(jobKey, job);
     const progress = require('../progress.js');
     const mark = (spec, n, status, note, evidence) => progress.run(['--file', progressRel, '--spec', spec, '--scenario', String(n), '--status', status,
       ...(note ? ['--note', note] : []), ...(evidence ? ['--evidence', evidence] : [])], { cwd: root });
-    const totals = { costUsd: 0, usage: { input: 0, cacheWrite: 0, cacheRead: 0, output: 0, turns: 0 }, toolCalls: 0, sessions: 0, outputs: new Map() };
+    const totals = { costUsd: 0, costsReported: 0, usage: { input: 0, cacheWrite: 0, cacheRead: 0, output: 0, turns: 0 }, toolCalls: 0, sessions: 0, outputs: new Map() };
     const groups = [];
     for (const spec of specFiles) {
       let text = ''; try { text = fs.readFileSync(path.join(root, spec), 'utf8'); } catch { continue; }
@@ -224,7 +231,7 @@ function createPipeline({ store, emit = () => {}, claudeBin = 'claude', spawn, e
         if (job.cancelled) { stopped = 'cancelled by the user'; break; }
         const remaining = Number(settings.maxBudgetUsd) - totals.costUsd;
         if (remaining < 0.05) { stopped = `the run reached its budget of $${settings.maxBudgetUsd} (Setup → budget per step)`; break; }
-        for (const b of g.blocks) mark(g.spec, b.n, 'running');
+        mark(g.spec, g.blocks[0].n, 'running');
         const position = g.blocks.length === 1 ? `${idx + 1} of ${total}` : `${idx + 1}–${idx + g.blocks.length} of ${total}`;
         const phase = g.blocks.some((b) => /ui-check:/i.test(b.text)) ? 'uicheck' : 'run';
         const pick = store.modelFor(phase);
@@ -247,6 +254,7 @@ function createPipeline({ store, emit = () => {}, claudeBin = 'claude', spawn, e
         job.child = null;
         totals.sessions += 1;
         totals.costUsd += r.costUsd || 0;
+        if (r.costReported) totals.costsReported += 1;
         totals.toolCalls += r.toolCalls || 0;
         for (const k of Object.keys(totals.usage)) totals.usage[k] += (r.usage && r.usage[k]) || 0;
         for (const o of r.outputs || []) { const cur = totals.outputs.get(o.name) || { chars: 0, count: 0 }; totals.outputs.set(o.name, { chars: cur.chars + o.chars, count: cur.count + o.count }); }
@@ -278,10 +286,9 @@ function createPipeline({ store, emit = () => {}, claudeBin = 'claude', spawn, e
       stopped = e.message;
     } finally {
       try { await browser.close(root, prep.session); } catch { /* best effort */ }
-      jobs.delete(jobKey);
     }
     // Write the run's artifacts (no Claude needed).
-    const summary = writeRunArtifacts(root, { prep, specFiles, settings, cases, siteWide, total, t0, stopped });
+    const summary = writeRunArtifacts(root, { prep, specFiles, settings, cases, siteWide, total, t0, stopped, hub: { ...hub, costUsd: totals.sessions && totals.sessions === totals.costsReported ? totals.costUsd : null } });
     await makeHtmlReport(root, prep.runDir);
     const u = totals.usage;
     log(jobKey, 'run', `Σ ${totals.sessions} session(s) · ${totals.toolCalls} tool calls · ${u.turns} turns · tokens: ${u.input} new input, ${u.cacheWrite} cache write, ${u.cacheRead} cache read, ${u.output} output · $${totals.costUsd.toFixed(3)}`);
@@ -480,7 +487,8 @@ function createPipeline({ store, emit = () => {}, claudeBin = 'claude', spawn, e
       const nextId = Math.max(0, ...doc.cases.map((c) => c.id)) + 1;
       const c = { id: nextId, title: journey.title, kind: 'uat', priority: 'Medium', covers: journey.covers, steps: journey.steps };
       doc.cases.push(c);
-      doc.quality = coverageReport(store.readArtifact(key, 'design-brief'), doc.cases);
+      const brief = store.readArtifact(key, 'design-brief') || store.readArtifact(key, 'gaps') || {};
+      doc.quality = coverageReport(brief, doc.cases);
       doc.uncovered = [...new Set([...(doc.modelUncovered || []), ...doc.quality.uncovered])];
       store.writeArtifact(key, 'cases', doc);
       journey.coveredBy = [...new Set([...(journey.coveredBy || []), nextId])];
@@ -497,6 +505,7 @@ function createPipeline({ store, emit = () => {}, claudeBin = 'claude', spawn, e
     // ── 5. pick + dry run (script, zero writes) ────────────────────────────
     async validate(key, { selected, artifactType, linkType, assignee, assigneeAccountId, unassigned, documentOnly } = {}) {
       requireDone(key, 'cases');
+      if (jiraWrites.has(key) || store.getStory(key).stages.create.status === 'running') throw httpError(409, 'a Jira operation is already running for this story');
       const st = store.getStory(key);
       const doc = store.readArtifact(key, 'cases');
       const ids = (Array.isArray(selected) ? selected : []).map(Number);
@@ -554,21 +563,100 @@ function createPipeline({ store, emit = () => {}, claudeBin = 'claude', spawn, e
       if (planHash !== plan.hash) throw httpError(409, 'the plan changed since you reviewed it — review the new plan and approve again');
       const spec = store.readArtifact(key, 'create-spec');
       if (hashOf({ spec }) !== plan.hash) throw httpError(409, 'the picked cases changed since the dry run — validate again');
+      const previous = store.readArtifact(key, 'created');
+      if (store.getStory(key).stages.create.status === 'running' || jiraWrites.has(key)) {
+        throw httpError(409, 'a Jira operation is already running for this story');
+      }
+      const knownCases = [...(previous?.previousTestCases || []), ...(previous?.created?.testCases || [])];
+      const ledger = previous?.ledger || [];
+      const uncertainAttempts = [
+        ...(previous?.previousWriteAttempts || []),
+        ...ledger.filter((entry) => entry.step === 'create-artifact' && entry.status === 'failed' && !createWasRejected(entry)).map(({ title }) => ({ title })),
+      ];
+      const selectedTitles = new Set(spec.cases.map((c) => c.title.trim().toLowerCase()));
+      if ([...knownCases, ...uncertainAttempts].some((c) => selectedTitles.has(c.title.trim().toLowerCase()))) {
+        throw httpError(409, 'This selection contains cases with an existing Jira write result. Review those cases and select the remaining cases.');
+      }
+      if (ledger.some((entry) => entry.step === 'link-artifact' && entry.status === 'failed')) {
+        throw httpError(409, 'Resolve the existing Jira link failure before starting a new creation plan');
+      }
       begin(key, 'create');
       log(key, 'create', `▶ creating ${spec.cases.length} test cases on Jira (approved by you)`);
-      const { run } = require(SCRIPTS.createCases);
-      const r = await run(['--spec', store.artifactPath(key, 'create-spec'), '--execute'], { cwd: root, fetch });
-      store.writeArtifact(key, 'created', r.out);
-      const made = ((r.out.created || {}).testCases || []);
-      for (const c of made) log(key, 'create', `✔ ${c.id} ${c.title}`);
-      if (r.code === 0) {
-        end(key, 'create', { status: 'done', created: made.length });
-      } else {
-        const msg = (r.out.error && r.out.error.message) || `${made.length} of ${spec.cases.length} created — see the ledger`;
-        log(key, 'create', `✖ ${msg}`);
-        end(key, 'create', { status: 'failed', error: msg, created: made.length });
+      jiraWrites.add(key);
+      try {
+        let r;
+        try {
+          const { run } = require(SCRIPTS.createCases);
+          r = await run(['--spec', store.artifactPath(key, 'create-spec'), '--execute'], { cwd: root, fetch });
+        } catch (e) {
+          r = { code: 1, out: { ok: false, error: { message: e.message || String(e) } } };
+          uncertainAttempts.push(...spec.cases.map(({ title }) => ({ title })));
+        }
+        r.out.planHash = planHash;
+        r.out.previousTestCases = knownCases;
+        r.out.previousWriteAttempts = uncertainAttempts;
+        r.out.canRetryCreation = !r.out.created?.testCases?.length && (
+          Boolean(r.out.blocked?.length || r.out.ledger?.some((entry) => entry.step === 'create-artifact' && entry.status === 'failed' && createWasRejected(entry)))
+        );
+        store.writeArtifact(key, 'created', r.out);
+        const made = ((r.out.created || {}).testCases || []);
+        for (const c of made) log(key, 'create', `✔ ${c.id} ${c.title}`);
+        if (r.code === 0) {
+          end(key, 'create', { status: 'done', created: made.length });
+        } else {
+          const msg = r.out.error?.message || r.out.blocked?.[0]?.message || `${made.length} of ${spec.cases.length} created — see the ledger`;
+          log(key, 'create', `✖ ${msg}`);
+          end(key, 'create', { status: 'failed', error: msg, created: made.length });
+        }
+        return r.out;
+      } finally {
+        jiraWrites.delete(key);
       }
-      return r.out;
+    },
+
+    async retryCaseLink(key, { caseIndex, issueId } = {}) {
+      const result = store.readArtifact(key, 'created');
+      const ledger = result?.ledger || [];
+      if (!Number.isInteger(caseIndex) || caseIndex < 0) throw httpError(400, 'a valid case index is required');
+      const create = ledger.find((entry) => entry.caseIndex === caseIndex && entry.step === 'create-artifact');
+      const link = ledger.find((entry) => entry.caseIndex === caseIndex && entry.step === 'link-artifact');
+      if (create?.status !== 'done' || create.id !== issueId || !link || result.created?.storyId !== key) {
+        throw httpError(409, 'there is no existing Jira test case with a link to retry');
+      }
+      if (link.status === 'done') return result;
+      const previousLink = (link.describe || '').split(` -> story ${key} (`).at(-1);
+      const legacyLinkType = /^(.*), POST \/rest\/api\/3\/issueLink\)$/.exec(previousLink)?.[1];
+      const linkType = result.linkType || legacyLinkType;
+      if (typeof linkType !== 'string' || !linkType || linkType === 'parent') throw httpError(409, 'the approved Jira link type is unavailable');
+      if (store.getStory(key).stages.create.status === 'running' || jiraWrites.has(key)) {
+        throw httpError(409, 'a Jira operation is already running for this story');
+      }
+      jiraWrites.add(key);
+      try {
+        const { resolveTracker } = require(path.join(PLUGIN_ROOT, 'scripts', 'lib', 'tracker', 'index.js'));
+        const adapter = resolveTracker(root, { fetch });
+        if (adapter.name !== 'jira') throw httpError(409, 'the configured tracker is not Jira');
+        const existing = await adapter.getWorkItem(create.id);
+        // addRelation sends the created case as outwardIssue. When Jira returns
+        // the case's links, the story is the other endpoint, inwardIssue.
+        const alreadyLinked = (existing.fields?.issuelinks || []).some((relation) =>
+          relation.type?.name === linkType && (relation.inwardIssue?.key === key ||
+            (relation.type.inward && relation.type.inward === relation.type.outward && relation.outwardIssue?.key === key)));
+        if (!alreadyLinked) await adapter.addRelation(create.id, linkType, key, { execute: true });
+        Object.assign(link, { status: 'done', id: create.id });
+        delete link.reason;
+        log(key, 'create', `✔ linked ${create.id} to ${key}`);
+      } catch (e) {
+        Object.assign(link, { status: 'failed', reason: e.message });
+        log(key, 'create', `✖ link ${create.id}: ${e.message}`);
+      } finally {
+        jiraWrites.delete(key);
+      }
+      result.ok = ledger.every((entry) => entry.status === 'done');
+      store.writeArtifact(key, 'created', result);
+      if (result.ok) end(key, 'create', { status: 'done', error: null, created: result.created.testCases.length });
+      else changed(key);
+      return result;
     },
 
     // ── 7. spec (script) ───────────────────────────────────────────────────
@@ -623,10 +711,20 @@ function createPipeline({ store, emit = () => {}, claudeBin = 'claude', spawn, e
       return P.runSuite(st.stages.spec.suite.replace(/\/$/, ''), { mode, key });
     },
 
+    retryRun(sourceRunId, cases) {
+      const scenarioSelection = new Map();
+      for (const { spec, n } of cases) {
+        if (!scenarioSelection.has(spec)) scenarioSelection.set(spec, new Set());
+        scenarioSelection.get(spec).add(n);
+      }
+      const suite = path.posix.dirname(cases[0].spec).slice('test/'.length);
+      return P.runSuite(suite, { mode: 'efficient', scenarioSelection, sourceRunId, retryCases: cases });
+    },
+
     // Run any suite folder under test/ (also used by the Suites page).
-    runSuite(suite, { mode, key = null, specs = null, scenarioSelection = null } = {}) {
+    runSuite(suite, { mode, key = null, specs = null, scenarioSelection = null, sourceRunId = null, retryCases = [] } = {}) {
       if (!SUITE_RE.test(String(suite)) || String(suite).includes('..')) throw httpError(400, `bad suite name "${suite}"`);
-      const named = savedSuites.NAMES.includes(suite);
+      const named = !sourceRunId && savedSuites.NAMES.includes(suite);
       if (!named && !fs.existsSync(path.join(root, 'test', suite))) throw httpError(404, `test/${suite} does not exist`);
       const settings = store.settings();
       // 'sequential' (older settings) always meant one browser, one session → single.
@@ -637,7 +735,10 @@ function createPipeline({ store, emit = () => {}, claudeBin = 'claude', spawn, e
       const selected = named ? savedSuites.selection(root, suite) : scenarioSelection;
       const onlySpecs = Array.isArray(specs) ? [...new Set(specs.map(String))].filter((f) => /^test\/[^\0]+\.md$/.test(f) && !f.includes('..') && fs.existsSync(path.join(root, f))) : null;
       if (Array.isArray(specs) && !onlySpecs.length) throw httpError(400, 'none of those spec files exist any more');
-      const jobKey = key || store.createStory(`SUITE-${(hashOf(suite).replace(/\D/g, '') || '1').slice(0, 6)}`, { title: `Suite ${suite}`, suiteOnly: suite }).key;
+      const jobKey = key || (sourceRunId
+        ? store.createStory(`RETRY-${BigInt(`0x${hashOf(sourceRunId)}`)}`, { title: 'Failed case retry', suiteOnly: suite }).key
+        : store.createStory(`SUITE-${(hashOf(suite).replace(/\D/g, '') || '1').slice(0, 6)}`, { title: `Suite ${suite}`, suiteOnly: suite }).key);
+      if (jobs.has(jobKey)) throw httpError(409, `${jobKey} already has a run in progress`);
       const startedAt = Date.now();
       require('./setup.js').ensurePlaywrightWorkspace(root); // so the Playwright dashboard sees this run's browsers
       // The scenarios are known before the run starts: list them all as pending, then let the
@@ -650,28 +751,40 @@ function createPipeline({ store, emit = () => {}, claudeBin = 'claude', spawn, e
       begin(jobKey, 'run');
       try { fs.rmSync(store.artifactPath(jobKey, 'progress'), { force: true }); } catch { /* ignore */ }
       const rows = live.scenariosFor(root, specFiles).filter((row) => !selected || selected.get(row.spec)?.has(row.n));
-      store.writeArtifact(jobKey, 'live', { startedAt: new Date().toISOString(), suite, specs: specFiles, rows, runDir: prep ? prep.runDir : null });
+      const hub = { suite, scope: hashOf({ ...runScope(root, specFiles, selected, settings), mode: runMode }), sourceRunId };
+      store.writeArtifact(jobKey, 'live', { startedAt: new Date(startedAt).toISOString(), suite, specs: specFiles, rows,
+        runDir: prep ? prep.runDir : null, sourceRunId, retryCases });
       let lastMtime = 0;
       const watch = setInterval(() => {
         try { const m = fs.statSync(store.artifactPath(jobKey, 'progress')).mtimeMs; if (m !== lastMtime) { lastMtime = m; emit({ type: 'live', key: jobKey }); } } catch { /* no progress yet */ }
       }, 700);
-      log(jobKey, 'run', `▶ Claude is running test/${suite}${onlySpecs ? ` — only ${onlySpecs.length} spec file(s) that failed` : ''} (${runMode === 'efficient' ? 'efficient: one session per test case' : runMode === 'single' ? 'single session per spec' : 'parallel: full skill'}, autonomous)`);
+      log(jobKey, 'run', `▶ Claude is running test/${suite}${sourceRunId ? ` — ${rows.length} cases in the retry` : onlySpecs ? ` — ${onlySpecs.length} selected specs` : ''} (${runMode === 'efficient' ? 'efficient: one session per test case' : runMode === 'single' ? 'single session per spec' : 'parallel: full skill'}, autonomous)`);
       if (prep) log(jobKey, 'run', `▶ prepared by the hub: ${prep.runDir} · session ${prep.session} · drivers ${prep.drivers.join(', ')}`);
-      const runDone = prep ? runEfficient(jobKey, { prep, specFiles, settings, progressRel, single: runMode === 'single', selected }) : claudeStage(jobKey, 'run', {
-        prompt: prompts.runPrompt({ suite, pluginRoot: PLUGIN_ROOT, mode: 'parallel', target: settings.targetUrl, environment: settings.environment, specs: onlySpecs, progressFile: progressRel }),
+      const runDone = prep ? runEfficient(jobKey, { prep, specFiles, settings, progressRel, single: runMode === 'single', selected, hub }) : claudeStage(jobKey, 'run', {
+        prompt: prompts.runPrompt({ suite, pluginRoot: PLUGIN_ROOT, mode: 'parallel', target: settings.targetUrl, env: settings.environment, specs: onlySpecs, progressFile: progressRel }),
         allowedTools: prompts.RUN_ALLOWED_TOOLS,
         disallowedTools: prompts.RUN_DISALLOWED_TOOLS,
         permissionMode: 'acceptEdits',
       }, (r) => {
-        const m = /RUN_DIR=(executions\/[^\s`'"]+)/.exec(String(r.result || ''));
-        let runDir = m ? m[1].replace(/\/$/, '') : prep ? prep.runDir : null;
-        if (!runDir || !fs.existsSync(path.join(root, runDir))) runDir = newestRunSince(root, startedAt);
+        const reported = /RUN_DIR=(executions\/execu_[A-Za-z0-9_-]+)(?:\/)?(?=[\s`'"]|$)/.exec(String(r.result || ''))?.[1];
+        const runDir = reported && fs.existsSync(path.join(root, reported)) ? reported : newestRunSince(root, startedAt);
         if (!runDir) throw new Error('the run finished but no executions/ folder was written');
         const summary = readSummary(root, runDir);
+        if (runDir === reported && Date.parse(summary?.run?.startedAt) >= startedAt) {
+          summary.run.hub = { ...hub, costUsd: r.costReported ? r.costUsd : null };
+          writeJsonAtomic(path.join(root, runDir, 'run-summary.json'), summary);
+        }
         log(jobKey, 'run', `✔ ${runDir}: ${summary ? countsLine(summary.summary) : 'no run-summary.json'}`);
         return { runDir, summary: summary ? summary.summary : null };
       }, specFiles.some((f) => { try { return /^\s*(?:\d+[.)]\s*|-\s*)?ui-check:/im.test(fs.readFileSync(path.join(root, f), 'utf8')); } catch { return false; } }) ? 'uicheck' : 'run');
-      runDone.finally(() => { clearInterval(watch); emit({ type: 'live', key: jobKey }); });
+      runDone.catch((e) => {
+        log(jobKey, 'run', `✖ ${e.message}`);
+        end(jobKey, 'run', { status: 'failed', error: e.message, runDir: prep?.runDir || null });
+      }).finally(() => {
+        if (prep) jobs.delete(jobKey);
+        clearInterval(watch);
+        emit({ type: 'live', key: jobKey });
+      });
       return { started: 'run', key: jobKey };
     },
 
@@ -773,21 +886,21 @@ const realBrowser = {
 };
 
 // run-summary.json (schemaVersion 2) and report.md from the per-test-case verdicts.
-function writeRunArtifacts(root, { prep, specFiles, title, settings, cases, siteWide, total, t0, stopped }) {
+function writeRunArtifacts(root, { prep, specFiles, title, settings, cases, siteWide, total, t0, stopped, hub }) {
   const runAbs = path.join(root, prep.runDir);
   const rel = (p) => { const x = String(p); return x.startsWith(`${prep.runDir}/`) ? x.slice(prep.runDir.length + 1) : x; };
   const count = (st) => cases.filter((c) => c.status === st).length;
   const defects = [];
   let id = 0;
   for (const d of siteWide) defects.push({ id: ++id, title: d.title, severity: d.severity, scenario: 'site-wide', steps: d.steps || [], expected: d.expected || '', actual: d.actual || '', evidence: (d.evidence || []).map(rel) });
-  for (const c of cases) for (const d of c.defects || []) defects.push({ id: ++id, title: d.title, severity: d.severity, scenario: `${c.n}. ${c.name}`, steps: d.steps || [], expected: d.expected || '', actual: d.actual || '', evidence: (d.evidence || []).map(rel) });
+  for (const c of cases) for (const d of c.defects || []) defects.push({ id: ++id, title: d.title, severity: d.severity, scenario: `${c.n}. ${c.name}`, spec: c.spec, steps: d.steps || [], expected: d.expected || '', actual: d.actual || '', evidence: (d.evidence || []).map(rel) });
   const summary = {
     schemaVersion: 2,
     title: title || `${specFiles.map((f) => path.basename(f, '.md')).join(', ')} — ${new Date(t0).toISOString().slice(0, 10)}`,
     date: new Date(t0).toISOString().slice(0, 10),
-    run: { startedAt: new Date(t0).toISOString(), endedAt: new Date().toISOString(), durationMs: Date.now() - t0, mode: 'sequential', environment: prep.environment || '', targetUrl: settings.targetUrl || prep.portalUrl || '', loginMode: prep.loginMode, sessions: [{ session: prep.session, spec: specFiles.join(', '), label: 'run' }] },
+    run: { startedAt: new Date(t0).toISOString(), endedAt: new Date().toISOString(), durationMs: Date.now() - t0, mode: 'sequential', environment: prep.environment || '', targetUrl: settings.targetUrl || prep.portalUrl || '', loginMode: prep.loginMode, sessions: [{ session: prep.session, spec: specFiles.join(', '), label: 'run' }], ...(hub ? { hub } : {}) },
     summary: { total, passed: count('passed'), failed: count('failed'), blocked: count('blocked'), naDescoped: 0, notRun: total - cases.filter((c) => c.status !== 'notrun').length, warnings: count('warning'), flaky: count('flaky') },
-    testCases: cases.map((c) => ({ name: `${c.n}. ${c.name}`, spec: c.spec, status: c.status === 'notrun' ? 'notrun' : c.status, durationMs: c.durationMs, session: prep.session,
+    testCases: cases.map((c) => ({ name: `${c.n}. ${c.name}`, spec: c.spec, ...(c.spec ? { scenarioId: `${c.spec}#${c.n}` } : {}), note: c.note, status: c.status === 'notrun' ? 'notrun' : c.status, durationMs: c.durationMs, session: prep.session,
       screenshots: c.screenshots.map((p) => ({ path: rel(p), caption: path.basename(p) })),
       steps: c.steps.length ? c.steps.map((x) => ({ desc: String(x.desc || ''), status: String(x.status || c.status), note: String(x.note || '') })) : [{ desc: c.name, status: c.status, note: c.note }] })),
     defects,
@@ -829,21 +942,49 @@ function prepareRun(root, specFiles, settings, forceBrowser = false) {
   const init = call('init_run.js', []);
   const session = Object.keys(init.sessions || {})[0];
   if (!init.runDir || !session) throw httpError(500, 'init_run.js did not create a run folder');
-  let cfg = {};
-  try { cfg = JSON.parse(fs.readFileSync(path.join(root, 'config', 'project.json'), 'utf8')); } catch { /* legacy project */ }
+  return { runDir: init.runDir, session, sessionDir: init.sessions[session].dir, drivers, ...runEnvironment(root, settings) };
+}
+
+function runEnvironment(root, settings) {
+  const cfg = readJson(path.join(root, 'config', 'project.json'), {}) || {};
   const environment = settings.environment || cfg.defaultEnvironment || null;
-  let env = {};
-  try { if (environment) env = JSON.parse(fs.readFileSync(path.join(root, 'environments', `${environment}.json`), 'utf8')); } catch { /* none */ }
-  const lm = cfg.login && cfg.login.mode;
-  return {
-    runDir: init.runDir, session, sessionDir: init.sessions[session].dir, drivers, environment,
-    portalUrl: env.portalUrl || null, userHandles: Object.keys(env.users || {}),
-    loginMode: lm === 'session' ? 'session' : 'fresh', // per-test / missing / unknown → fresh (the skill's rule)
-  };
+  const env = environment ? readJson(path.join(root, 'environments', `${environment}.json`), {}) || {} : {};
+  return { environment, portalUrl: env.portalUrl || null, userHandles: Object.keys(env.users || {}),
+    loginMode: cfg.login?.mode === 'session' ? 'session' : 'fresh' };
 }
 
 function listSpecFiles(root, suite) {
   try { return fs.readdirSync(path.join(root, 'test', suite)).filter((f) => f.endsWith('.md') && f !== 'README.md').sort().map((f) => `test/${suite}/${f}`); } catch { return []; }
+}
+
+function runScope(root, specFiles, selected, settings) {
+  const specs = [...specFiles].sort().map((spec) => ({
+    spec, content: readText(path.join(root, spec), Infinity), cases: selected ? [...selected.get(spec)].sort((a, b) => a - b) : null,
+  }));
+  return { specs, ...runEnvironment(root, settings), target: settings.targetUrl,
+    model: settings.models?.run, uiModel: settings.models?.uicheck, budget: settings.maxBudgetUsd };
+}
+
+function comparableRuns(root, runs, suite, settings) {
+  if (!suite) return {};
+  const history = runs.filter((r) => r.hub?.suite === suite && r.hub.scope && !r.hub.sourceRunId &&
+    r.summary?.total > 0 && r.summary.notRun === 0 && (Number.isFinite(r.durationMs) || Number.isFinite(r.hub.costUsd)))
+    .sort((a, b) => String(b.startedAt).localeCompare(String(a.startedAt)));
+  if (!history.length) return {};
+  let selected = null;
+  if (savedSuites.NAMES.includes(suite)) {
+    try { selected = savedSuites.selection(root, suite); } catch { return {}; }
+  }
+  const specs = selected ? [...selected.keys()] : listSpecFiles(root, suite);
+  if (!specs.length) return {};
+  const comparisons = {};
+  const scope = runScope(root, specs, selected, settings);
+  for (const mode of (selected ? ['single', 'efficient'] : ['single', 'efficient', 'parallel'])) {
+    const key = hashOf({ ...scope, mode });
+    const last = history.find((r) => r.hub.scope === key);
+    if (last) comparisons[mode] = { id: last.id, durationMs: last.durationMs, costUsd: last.hub.costUsd };
+  }
+  return comparisons;
 }
 
 function newestRunSince(root, sinceMs) {
@@ -882,6 +1023,7 @@ function listRuns(root) {
       startedAt: s && s.run ? s.run.startedAt : null,
       durationMs: s && s.run ? s.run.durationMs : null,
       environment: s && s.run ? s.run.environment : null,
+      hub: s?.run?.hub || null,
       summary: s ? s.summary : null,
       defects: s && Array.isArray(s.defects) ? s.defects.map((d) => ({ id: d.id, title: d.title, severity: d.severity, scenario: d.scenario })) : [],
       cases: s && Array.isArray(s.testCases) ? s.testCases.map((t) => ({ name: t.name, spec: t.spec || null, status: t.status })) : [],
@@ -903,4 +1045,4 @@ function listSuites(root) {
     }).filter((s) => s.specs.length);
 }
 
-module.exports = { createPipeline, listRuns, listSuites, integrationEntries, normalizeCases, normalizeGaps, coverageReport, structuredFrom, realBrowser, PLUGIN_ROOT, STAGES };
+module.exports = { comparableRuns, createPipeline, listRuns, listSuites, integrationEntries, normalizeCases, normalizeGaps, coverageReport, structuredFrom, realBrowser, PLUGIN_ROOT, STAGES };
