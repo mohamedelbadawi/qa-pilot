@@ -24,6 +24,8 @@ const prompts = require('./prompts.js');
 const { runClaude } = require('./claude_runner.js');
 const { spawnSync } = require('node:child_process');
 const live = require('./live.js');
+const savedSuites = require('./suites.js');
+const testData = require('./test_data.js');
 
 const PLUGIN_ROOT = path.resolve(__dirname, '..', '..', '..');
 const SCRIPTS = {
@@ -104,6 +106,27 @@ function normalizeGaps(o) {
   return { summary: String(o.summary || ''), acceptanceCriteria: Array.isArray(o.acceptanceCriteria) ? o.acceptanceCriteria.map(String) : [], gaps };
 }
 
+function coverageReport(brief, cases) {
+  const required = [
+    ...(brief.acceptanceCriteria || []).map((_, i) => `AC${i + 1}`),
+    ...(brief.clarifications || []).filter((a) => a.answer).map((a) => a.id),
+  ];
+  const known = new Set(required);
+  const covered = new Set(cases.flatMap((c) => c.covers || []));
+  const titles = new Set(); const duplicates = [];
+  for (const c of cases) {
+    const t = c.title.trim().toLowerCase();
+    if (titles.has(t)) duplicates.push(c.title);
+    titles.add(t);
+  }
+  return {
+    uncovered: required.filter((id) => !covered.has(id)),
+    unknownReferences: [...covered].filter((id) => !known.has(id)),
+    duplicateTitles: duplicates,
+    casesWithoutChecks: cases.filter((c) => !c.steps.some((s) => s.type === 'validate' && s.expected)).map((c) => c.id),
+  };
+}
+
 function hashOf(obj) { return crypto.createHash('sha256').update(JSON.stringify(obj)).digest('hex').slice(0, 16); }
 
 function createPipeline({ store, emit = () => {}, claudeBin = 'claude', spawn, env = process.env, fetch, prepare = prepareRun, browser = realBrowser } = {}) {
@@ -153,7 +176,7 @@ function createPipeline({ store, emit = () => {}, claudeBin = 'claude', spawn, e
     jobs.set(key, { stage, child, startedAt });
     return done.then(async (r) => {
       jobs.delete(key);
-      const used = { model: pick.model || null, effort: pick.effort || null, ...(r.usage ? { usage: r.usage } : {}), ...(Number.isFinite(r.toolCalls) ? { toolCalls: r.toolCalls } : {}), durationMs: Date.now() - startedAt };
+      const used = { model: pick.model || null, effort: pick.effort || null, promptChars: String(opts.prompt || '').length, ...(r.usage ? { usage: r.usage } : {}), ...(Number.isFinite(r.toolCalls) ? { toolCalls: r.toolCalls } : {}), durationMs: Date.now() - startedAt };
       if (r.usage) log(key, stage, `Σ ${r.toolCalls || 0} tool calls · tokens: ${r.usage.input} new input, ${r.usage.cacheWrite} cache write, ${r.usage.cacheRead} cache read, ${r.usage.output} output`);
       if (!r.ok) { end(key, stage, { status: 'failed', error: r.error, costUsd: r.costUsd || 0, ...used }); return; }
       try {
@@ -171,7 +194,7 @@ function createPipeline({ store, emit = () => {}, claudeBin = 'claude', spawn, e
   // its own short session with only that scenario's text, records the verdict live, carries
   // site-wide issues forward as known, keeps the whole run within its budget, and writes
   // run-summary.json, report.md and the HTML report itself.
-  async function runEfficient(jobKey, { prep, specFiles, settings, progressRel, single = false }) {
+  async function runEfficient(jobKey, { prep, specFiles, settings, progressRel, single = false, selected = null }) {
     const t0 = Date.now();
     const job = { stage: 'run', child: null, startedAt: t0, cancelled: false };
     jobs.set(jobKey, job);
@@ -183,6 +206,7 @@ function createPipeline({ store, emit = () => {}, claudeBin = 'claude', spawn, e
     for (const spec of specFiles) {
       let text = ''; try { text = fs.readFileSync(path.join(root, spec), 'utf8'); } catch { continue; }
       const sb = live.scenarioBlocks(text);
+      if (selected) sb.blocks = sb.blocks.filter((b) => selected.get(spec)?.has(b.n));
       if (!sb.blocks.length) continue;
       const target = (sb.header.find((h) => /^Target:/i.test(h)) || '').replace(/^Target:\s*/i, '').trim();
       // single: one session per spec (the comparison mode); otherwise one per test case,
@@ -210,8 +234,10 @@ function createPipeline({ store, emit = () => {}, claudeBin = 'claude', spawn, e
         // free for the hub, and it stops one test case's cart leaking into the next.
         const startUrl = settings.targetUrl || g.target || prep.portalUrl || null;
         try { await browser.reset(root, prep.session, startUrl); } catch (e) { log(jobKey, 'run', `⚠ browser reset: ${e.message}`); }
+        const jira = (g.header.find((h) => /^Jira:/i.test(h)) || '').replace(/^Jira:\s*/i, '').trim();
+        const fixtures = testData.relevant(root, jira, g.blocks.map((b) => b.text).join('\n'));
         const { child, done } = runClaude({
-          prompt: prompts.scenarioCard({ pluginRoot: PLUGIN_ROOT, spec: g.spec, header: g.header, blocks: g.blocks, ...prep, target: settings.targetUrl, known, position, startUrl, chain: g.chain, progressFile: g.blocks.length > 1 ? progressRel : null }),
+          prompt: prompts.scenarioCard({ pluginRoot: PLUGIN_ROOT, spec: g.spec, header: g.header, blocks: g.blocks, ...prep, target: settings.targetUrl, known, position, startUrl, chain: g.chain, progressFile: g.blocks.length > 1 ? progressRel : null, fixtures }),
           jsonSchema: prompts.SCENARIO_RESULT_SCHEMA, tools: prompts.CARD_TOOLS, allowedTools: prompts.CARD_ALLOWED_TOOLS, lean: true,
           disallowedTools: [...prompts.RUN_DISALLOWED_TOOLS, ...prompts.cardDisallowed(phase)], permissionMode: 'acceptEdits',
           model: pick.model, effort: pick.effort, maxBudgetUsd: Math.max(0.1, Math.round(remaining * 100) / 100),
@@ -285,7 +311,8 @@ function createPipeline({ store, emit = () => {}, claudeBin = 'claude', spawn, e
       if (!j) throw httpError(409, `${key} has nothing running`);
       j.cancelled = true;
       try { if (j.child) j.child.kill('SIGTERM'); } catch { /* already gone */ }
-      log(key, j.stage, '■ cancelled by the user');
+      if (j.stage === 'uat') store.writeArtifact(key, 'uat', { status: 'failed', error: 'cancelled by the user' });
+      else log(key, j.stage, '■ cancelled by the user');
       return { cancelled: j.stage };
     },
 
@@ -356,21 +383,25 @@ function createPipeline({ store, emit = () => {}, claudeBin = 'claude', spawn, e
       const context = store.readArtifact(key, 'context');
       const gaps = store.readArtifact(key, 'gaps');
       const answers = store.readArtifact(key, 'answers', []);
+      const brief = prompts.designBrief({ context, gaps, answers, story: key,
+        conventions: readText(path.join(root, '.agentex', 'test-template.md')),
+        integration: integrationEntries(root),
+        testData: testData.forStory(root, key),
+      });
       begin(key, 'cases');
+      store.writeArtifact(key, 'design-brief', brief);
       log(key, 'cases', '▶ Claude is drafting test cases from the ACs and your answers (no tools)');
       claudeStage(key, 'cases', {
-        prompt: prompts.casesPrompt({
-          context, gaps, answers, story: key,
-          conventions: readText(path.join(root, '.agentex', 'test-template.md')),
-          integration: integrationEntries(root),
-        }),
+        prompt: prompts.casesPrompt({ brief }),
         jsonSchema: prompts.CASES_SCHEMA, tools: '',
       }, (r) => {
         const n = normalizeCases(structuredFrom(r, 'cases'));
         if (!n.cases.length) throw new Error('Claude returned no test cases in the expected shape — draft again');
         if (n.dropped) log(key, 'cases', `⚠ ${n.dropped} malformed case(s) dropped`);
         const cases = n.cases.map((c, i) => ({ id: i + 1, ...c }));
-        store.writeArtifact(key, 'cases', { cases, uncovered: n.uncovered });
+        const quality = coverageReport(brief, cases);
+        store.writeArtifact(key, 'cases', { cases, modelUncovered: n.uncovered, uncovered: [...new Set([...n.uncovered, ...quality.uncovered])], quality });
+        if (quality.uncovered.length) log(key, 'cases', `⚠ uncovered: ${quality.uncovered.join(', ')}`);
         store.setStage(key, 'select', { status: 'waiting' });
         log(key, 'cases', `✔ ${cases.length} test cases drafted`);
         return { count: cases.length };
@@ -393,6 +424,64 @@ function createPipeline({ store, emit = () => {}, claudeBin = 'claude', spawn, e
         if (!steps.length) throw httpError(400, 'a case needs at least one step');
         c.steps = steps;
       }
+      const brief = store.readArtifact(key, 'design-brief');
+      if (brief) {
+        doc.quality = coverageReport(brief, doc.cases);
+        doc.uncovered = [...new Set([...(doc.modelUncovered || []), ...doc.quality.uncovered])];
+      }
+      store.writeArtifact(key, 'cases', doc);
+      store.resetFrom(key, 'select');
+      store.setStage(key, 'select', { status: 'waiting' });
+      changed(key);
+      return c;
+    },
+
+    // Optional independent UAT lens. It never writes to Jira or changes the case draft.
+    uat(key) {
+      requireDone(key, 'cases');
+      if (jobs.has(key)) throw httpError(409, `${key} already has a stage running`);
+      const brief = store.readArtifact(key, 'design-brief');
+      const doc = store.readArtifact(key, 'cases');
+      if (!brief || !doc) throw httpError(409, 'draft the cases again to prepare a UAT brief');
+      store.writeArtifact(key, 'uat', { status: 'running' });
+      changed(key);
+      const settings = store.settings();
+      const { child, done } = runClaude({
+        prompt: prompts.uatPrompt({ brief, cases: doc.cases }), jsonSchema: prompts.UAT_SCHEMA,
+        tools: '', lean: true, ...store.modelFor('cases'), maxBudgetUsd: settings.maxBudgetUsd,
+      }, { cwd: root, claudeBin, spawn, env });
+      jobs.set(key, { stage: 'uat', child, startedAt: Date.now() });
+      done.then((r) => {
+        jobs.delete(key);
+        if (!r.ok) store.writeArtifact(key, 'uat', { status: 'failed', error: r.error, costUsd: r.costUsd || 0 });
+        else {
+          const out = structuredFrom(r, 'journeys');
+          const journeys = Array.isArray(out && out.journeys) ? out.journeys.map((j, i) => ({
+            id: i + 1, title: String(j.title || '').trim(), persona: String(j.persona || '').trim(), outcome: String(j.outcome || '').trim(),
+            covers: Array.isArray(j.covers) ? j.covers.map(String) : [],
+            coveredBy: Array.isArray(j.coveredBy) ? j.coveredBy.map(Number).filter((id) => doc.cases.some((c) => c.id === id)) : [],
+            steps: normalizeCases({ cases: [j] }).cases[0]?.steps || [],
+          })).filter((j) => j.title && j.steps.length) : [];
+          store.writeArtifact(key, 'uat', { status: journeys.length ? 'done' : 'failed', journeys, costUsd: r.costUsd || 0, usage: r.usage || null });
+        }
+        changed(key);
+      });
+      return { started: 'uat' };
+    },
+
+    addUatCase(key, id) {
+      const st = requireDone(key, 'cases');
+      if (st.stages.create.status === 'done') throw httpError(409, 'UAT cases must be added before Jira creation; existing Jira cases are already filed');
+      const uat = store.readArtifact(key, 'uat');
+      const journey = uat && uat.status === 'done' && uat.journeys.find((j) => j.id === Number(id));
+      if (!journey) throw httpError(404, 'UAT journey not found');
+      const doc = store.readArtifact(key, 'cases');
+      if (doc.cases.some((c) => c.title.toLowerCase() === journey.title.toLowerCase())) throw httpError(409, 'a case with this title already exists');
+      const nextId = Math.max(0, ...doc.cases.map((c) => c.id)) + 1;
+      const c = { id: nextId, title: journey.title, kind: 'uat', priority: 'Medium', covers: journey.covers, steps: journey.steps };
+      doc.cases.push(c);
+      doc.quality = coverageReport(store.readArtifact(key, 'design-brief'), doc.cases);
+      doc.uncovered = [...new Set([...(doc.modelUncovered || []), ...doc.quality.uncovered])];
       store.writeArtifact(key, 'cases', doc);
       store.resetFrom(key, 'select');
       store.setStage(key, 'select', { status: 'waiting' });
@@ -527,14 +616,17 @@ function createPipeline({ store, emit = () => {}, claudeBin = 'claude', spawn, e
     },
 
     // Run any suite folder under test/ (also used by the Suites page).
-    runSuite(suite, { mode, key = null, specs = null } = {}) {
+    runSuite(suite, { mode, key = null, specs = null, scenarioSelection = null } = {}) {
       if (!SUITE_RE.test(String(suite)) || String(suite).includes('..')) throw httpError(400, `bad suite name "${suite}"`);
-      if (!fs.existsSync(path.join(root, 'test', suite))) throw httpError(404, `test/${suite} does not exist`);
+      const named = savedSuites.NAMES.includes(suite);
+      if (!named && !fs.existsSync(path.join(root, 'test', suite))) throw httpError(404, `test/${suite} does not exist`);
       const settings = store.settings();
       // 'sequential' (older settings) always meant one browser, one session → single.
       const pickMode = (m) => (m === 'sequential' ? 'single' : m);
       const asked = ['parallel', 'efficient', 'single', 'sequential'].includes(mode) ? pickMode(mode) : pickMode(settings.runMode);
       const runMode = asked === 'parallel' ? 'parallel' : asked === 'efficient' ? 'efficient' : 'single';
+      if ((named || scenarioSelection) && runMode === 'parallel') throw httpError(400, 'selected scenarios run in single or per-test-case mode to preserve selection');
+      const selected = named ? savedSuites.selection(root, suite) : scenarioSelection;
       const onlySpecs = Array.isArray(specs) ? [...new Set(specs.map(String))].filter((f) => /^test\/[^\0]+\.md$/.test(f) && !f.includes('..') && fs.existsSync(path.join(root, f))) : null;
       if (Array.isArray(specs) && !onlySpecs.length) throw httpError(400, 'none of those spec files exist any more');
       const jobKey = key || store.createStory(`SUITE-${(hashOf(suite).replace(/\D/g, '') || '1').slice(0, 6)}`, { title: `Suite ${suite}`, suiteOnly: suite }).key;
@@ -542,21 +634,22 @@ function createPipeline({ store, emit = () => {}, claudeBin = 'claude', spawn, e
       require('./setup.js').ensurePlaywrightWorkspace(root); // so the Playwright dashboard sees this run's browsers
       // The scenarios are known before the run starts: list them all as pending, then let the
       // run report each one (progress.js) while the hub watches the progress file.
-      const specFiles = onlySpecs || listSpecFiles(root, suite);
+      const specFiles = selected ? [...selected.keys()] : onlySpecs || listSpecFiles(root, suite);
       const progressRel = path.relative(root, store.artifactPath(jobKey, 'progress')).split(path.sep).join('/');
       // Efficient mode: the hub does the setup (drivers, tool check, run folder, settings) with
       // plain scripts — no tokens — and hands Claude a short run card instead of the skill docs.
       const prep = runMode !== 'parallel' ? prepare(root, specFiles, settings) : null;
       begin(jobKey, 'run');
       try { fs.rmSync(store.artifactPath(jobKey, 'progress'), { force: true }); } catch { /* ignore */ }
-      store.writeArtifact(jobKey, 'live', { startedAt: new Date().toISOString(), suite, specs: specFiles, rows: live.scenariosFor(root, specFiles), runDir: prep ? prep.runDir : null });
+      const rows = live.scenariosFor(root, specFiles).filter((row) => !selected || selected.get(row.spec)?.has(row.n));
+      store.writeArtifact(jobKey, 'live', { startedAt: new Date().toISOString(), suite, specs: specFiles, rows, runDir: prep ? prep.runDir : null });
       let lastMtime = 0;
       const watch = setInterval(() => {
         try { const m = fs.statSync(store.artifactPath(jobKey, 'progress')).mtimeMs; if (m !== lastMtime) { lastMtime = m; emit({ type: 'live', key: jobKey }); } } catch { /* no progress yet */ }
       }, 700);
       log(jobKey, 'run', `▶ Claude is running test/${suite}${onlySpecs ? ` — only ${onlySpecs.length} spec file(s) that failed` : ''} (${runMode === 'efficient' ? 'efficient: one session per test case' : runMode === 'single' ? 'single session per spec' : 'parallel: full skill'}, autonomous)`);
       if (prep) log(jobKey, 'run', `▶ prepared by the hub: ${prep.runDir} · session ${prep.session} · drivers ${prep.drivers.join(', ')}`);
-      const runDone = prep ? runEfficient(jobKey, { prep, specFiles, settings, progressRel, single: runMode === 'single' }) : claudeStage(jobKey, 'run', {
+      const runDone = prep ? runEfficient(jobKey, { prep, specFiles, settings, progressRel, single: runMode === 'single', selected }) : claudeStage(jobKey, 'run', {
         prompt: prompts.runPrompt({ suite, pluginRoot: PLUGIN_ROOT, mode: 'parallel', target: settings.targetUrl, environment: settings.environment, specs: onlySpecs, progressFile: progressRel }),
         allowedTools: prompts.RUN_ALLOWED_TOOLS,
         disallowedTools: prompts.RUN_DISALLOWED_TOOLS,
@@ -572,6 +665,62 @@ function createPipeline({ store, emit = () => {}, claudeBin = 'claude', spawn, e
       }, specFiles.some((f) => { try { return /^\s*(?:\d+[.)]\s*|-\s*)?ui-check:/im.test(fs.readFileSync(path.join(root, f), 'utf8')); } catch { return false; } }) ? 'uicheck' : 'run');
       runDone.finally(() => { clearInterval(watch); emit({ type: 'live', key: jobKey }); });
       return { started: 'run', key: jobKey };
+    },
+
+    // One short browser session for a focused follow-up or platform exploration.
+    runCharter({ kind, charter, sourceRunId = null } = {}) {
+      if (!['ad-hoc', 'exploratory'].includes(kind)) throw httpError(400, 'unknown testing mode');
+      if (kind === 'ad-hoc' && !/^execu_[A-Za-z0-9_-]+$/.test(String(sourceRunId || ''))) throw httpError(400, 'choose a completed run');
+      const previous = sourceRunId ? readSummary(root, `executions/${sourceRunId}`) : null;
+      if (kind === 'ad-hoc' && !previous) throw httpError(404, 'the source run has no summary');
+      const settings = store.settings();
+      const prep = prepare(root, [], settings, true);
+      const target = settings.targetUrl || prep.portalUrl;
+      if (!target) throw httpError(409, 'set an app URL in Setup before exploring');
+      const focus = previous ? (previous.testCases || []).filter((c) => ['failed', 'blocked', 'warning', 'flaky'].includes(c.status)).map((c) => ({ name: c.name, status: c.status, note: (c.steps || []).map((s) => s.note).filter(Boolean).slice(0, 2) })).slice(0, 8) : [];
+      const id = `CHARTER-${Date.now()}`;
+      const title = kind === 'ad-hoc' ? 'Ad hoc follow-up' : 'Platform exploration';
+      store.createStory(id, { title, suiteOnly: kind, charterOnly: true });
+      store.writeArtifact(id, 'charter', { kind, charter: String(charter || '').trim().slice(0, 1000), sourceRunId, focus });
+      begin(id, 'run');
+      const startedAt = Date.now();
+      const job = { stage: 'run', child: null, cancelled: false };
+      jobs.set(id, job);
+      (async () => {
+        let result = null;
+        try {
+          await browser.open(root, prep.session);
+          await browser.reset(root, prep.session, target);
+          const pick = store.modelFor('run');
+          const { child, done } = runClaude({
+            prompt: prompts.charterPrompt({ kind, charter: String(charter || '').trim() || (kind === 'ad-hoc' ? 'Investigate nearby paths and unresolved findings.' : 'Map the main user journeys and risks.'), focus, target, pluginRoot: PLUGIN_ROOT, ...prep }),
+            jsonSchema: prompts.CHARTER_SCHEMA, tools: prompts.CARD_TOOLS, allowedTools: prompts.CARD_ALLOWED_TOOLS,
+            disallowedTools: [...prompts.RUN_DISALLOWED_TOOLS, ...prompts.cardDisallowed('run')], permissionMode: 'acceptEdits',
+            lean: true, model: pick.model, effort: pick.effort, maxBudgetUsd: settings.maxBudgetUsd,
+          }, { cwd: root, claudeBin, spawn, env, onLine: (line) => log(id, 'run', line) });
+          job.child = child;
+          result = await done;
+          if (!result.ok) throw new Error(result.error || 'exploration stopped');
+          const out = structuredFrom(result, 'findings');
+          if (!out || !Array.isArray(out.findings)) throw new Error('exploration returned no structured findings');
+          const findings = out.findings.filter((f) => f && f.title).map((f) => ({
+            ...f, evidence: (Array.isArray(f.evidence) ? f.evidence : []).filter((p) => typeof p === 'string' && p.startsWith(`${prep.runDir}/`) && !p.includes('..') && fs.existsSync(path.join(root, p))),
+          }));
+          const note = String(out.brief || '').slice(0, 2000);
+          const summary = writeRunArtifacts(root, { prep, specFiles: [], title: `${title} — ${new Date(startedAt).toISOString().slice(0, 10)}`, settings,
+            cases: [{ spec: '', n: 1, name: title, status: findings.length ? 'failed' : 'passed', note, durationMs: Date.now() - startedAt, steps: [], screenshots: [], defects: findings }],
+            siteWide: [], total: 1, t0: startedAt, stopped: null });
+          const md = [`# ${title}`, '', `Target: ${target}`, `Charter: ${String(charter || '').trim() || 'General platform review'}`, '', '## Brief', note,
+            '', '## Areas observed', ...(out.areas || []).map((x) => `- ${x}`), '', '## Findings', ...(findings.length ? findings.map((x) => `- ${x.title} (${x.severity})`) : ['- None confirmed']),
+            '', '## Suggested next tests', ...(out.nextTests || []).map((x) => `- ${x}`), '', '## Limits', ...(out.limitations || []).map((x) => `- ${x}`), ''].join('\n');
+          fs.writeFileSync(path.join(root, prep.runDir, 'exploration.md'), md);
+          store.writeArtifact(id, 'exploration', { ...out, findings });
+          await makeHtmlReport(root, prep.runDir);
+          end(id, 'run', { status: 'done', runDir: prep.runDir, summary: summary.summary, costUsd: result.costUsd || 0, usage: result.usage || null, toolCalls: result.toolCalls || 0, durationMs: Date.now() - startedAt });
+        } catch (e) { log(id, 'run', `✖ ${e.message}`); end(id, 'run', { status: 'failed', error: e.message, runDir: prep.runDir, costUsd: result && result.costUsd || 0 }); }
+        finally { try { await browser.close(root, prep.session); } catch { /* best effort */ } jobs.delete(id); changed(id); }
+      })();
+      return { started: kind, key: id, runDir: prep.runDir };
     },
   };
   return P;
@@ -616,7 +765,7 @@ const realBrowser = {
 };
 
 // run-summary.json (schemaVersion 2) and report.md from the per-test-case verdicts.
-function writeRunArtifacts(root, { prep, specFiles, settings, cases, siteWide, total, t0, stopped }) {
+function writeRunArtifacts(root, { prep, specFiles, title, settings, cases, siteWide, total, t0, stopped }) {
   const runAbs = path.join(root, prep.runDir);
   const rel = (p) => { const x = String(p); return x.startsWith(`${prep.runDir}/`) ? x.slice(prep.runDir.length + 1) : x; };
   const count = (st) => cases.filter((c) => c.status === st).length;
@@ -626,7 +775,7 @@ function writeRunArtifacts(root, { prep, specFiles, settings, cases, siteWide, t
   for (const c of cases) for (const d of c.defects || []) defects.push({ id: ++id, title: d.title, severity: d.severity, scenario: `${c.n}. ${c.name}`, steps: d.steps || [], expected: d.expected || '', actual: d.actual || '', evidence: (d.evidence || []).map(rel) });
   const summary = {
     schemaVersion: 2,
-    title: `${specFiles.map((f) => path.basename(f, '.md')).join(', ')} — ${new Date(t0).toISOString().slice(0, 10)}`,
+    title: title || `${specFiles.map((f) => path.basename(f, '.md')).join(', ')} — ${new Date(t0).toISOString().slice(0, 10)}`,
     date: new Date(t0).toISOString().slice(0, 10),
     run: { startedAt: new Date(t0).toISOString(), endedAt: new Date().toISOString(), durationMs: Date.now() - t0, mode: 'sequential', environment: prep.environment || '', targetUrl: settings.targetUrl || prep.portalUrl || '', loginMode: prep.loginMode, sessions: [{ session: prep.session, spec: specFiles.join(', '), label: 'run' }] },
     summary: { total, passed: count('passed'), failed: count('failed'), blocked: count('blocked'), naDescoped: 0, notRun: total - cases.filter((c) => c.status !== 'notrun').length, warnings: count('warning'), flaky: count('flaky') },
@@ -656,14 +805,14 @@ async function makeHtmlReport(root, runDir) {
 }
 
 // Run the plugin's own setup scripts for a card run and read the non-secret settings.
-function prepareRun(root, specFiles, settings) {
+function prepareRun(root, specFiles, settings, forceBrowser = false) {
   const S = path.join(PLUGIN_ROOT, 'skills', 'test-execution', 'scripts');
   const call = (script, args) => {
     const r = spawnSync(process.execPath, [path.join(S, script), ...args], { cwd: root, encoding: 'utf8', timeout: 90000 });
     const line = String(r.stdout || '').trim().split('\n').pop();
     try { return JSON.parse(line); } catch { throw httpError(500, `${script} did not answer: ${String(r.stderr || r.stdout || '').trim().slice(0, 200)}`); }
   };
-  const drivers = (call('spec_drivers.js', specFiles).drivers || ['browser']);
+  const drivers = forceBrowser ? ['browser'] : (call('spec_drivers.js', specFiles).drivers || ['browser']);
   if (drivers.includes('mobile')) throw httpError(409, 'mobile specs run in the chat with /execute-mobile-test — not from the hub');
   if (drivers.includes('browser')) {
     const tools = call('preflight.js', ['--needs', drivers.join(',')]);
@@ -746,4 +895,4 @@ function listSuites(root) {
     }).filter((s) => s.specs.length);
 }
 
-module.exports = { createPipeline, listRuns, listSuites, integrationEntries, normalizeCases, normalizeGaps, structuredFrom, realBrowser, PLUGIN_ROOT, STAGES };
+module.exports = { createPipeline, listRuns, listSuites, integrationEntries, normalizeCases, normalizeGaps, coverageReport, structuredFrom, realBrowser, PLUGIN_ROOT, STAGES };

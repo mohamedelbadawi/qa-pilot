@@ -27,6 +27,8 @@ const setup = require('./lib/setup.js');
 const { createBugs } = require('./lib/bugs.js');
 const { friendly } = require('./lib/friendly.js');
 const liveLib = require('./lib/live.js');
+const savedSuites = require('./lib/suites.js');
+const testData = require('./lib/test_data.js');
 
 const HOST = '127.0.0.1';
 const UI_FILE = path.join(__dirname, 'ui', 'index.html');
@@ -143,10 +145,13 @@ function createHub({ projectRoot = null, port = 7380, token = crypto.randomBytes
     const relOut = path.relative(root, abs);
     if (relOut.startsWith('..') || !FILE_ROOTS.includes(relOut.split(path.sep)[0])) { sendJson(res, 403, { error: 'only files under executions/ and test/ are served' }); return; }
     if (/(^|[\\/])\.(env|auth)/.test(clean)) { sendJson(res, 403, { error: 'refused' }); return; }
-    let stat; try { stat = fs.statSync(abs); } catch { sendJson(res, 404, { error: 'not found' }); return; }
+    let real, stat; try { real = fs.realpathSync(abs); stat = fs.statSync(real); } catch { sendJson(res, 404, { error: 'not found' }); return; }
+    const relReal = path.relative(fs.realpathSync(root), real);
+    if (relReal.startsWith('..') || !FILE_ROOTS.includes(relReal.split(path.sep)[0]) || /(^|[\\/])\.(env|auth)/.test(relReal)) { sendJson(res, 403, { error: 'refused' }); return; }
     if (!stat.isFile()) { sendJson(res, 404, { error: 'not a file' }); return; }
-    res.writeHead(200, { 'Content-Type': MIME[path.extname(abs).toLowerCase()] || 'application/octet-stream', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
-    fs.createReadStream(abs).pipe(res);
+    const html = path.extname(real).toLowerCase() === '.html';
+    res.writeHead(200, { 'Content-Type': MIME[path.extname(real).toLowerCase()] || 'application/octet-stream', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', ...(html ? { 'Content-Security-Policy': 'sandbox allow-scripts' } : {}) });
+    fs.createReadStream(real).pipe(res);
   }
 
   function projectSummary(p) {
@@ -188,14 +193,14 @@ function createHub({ projectRoot = null, port = 7380, token = crypto.randomBytes
     }
     return {
       ...st, live: liveView, running: c.pipeline.jobs.has(st.key) ? c.pipeline.jobs.get(st.key).stage : null,
-      context: art('context'), gaps: art('gaps'), answers: art('answers'), cases: art('cases'),
+      context: art('context'), gaps: art('gaps'), answers: art('answers'), cases: art('cases'), uat: art('uat'), charter: art('charter'), exploration: art('exploration'),
       selection: art('selection'), plan: art('plan'), created: art('created'), logs,
     };
   }
 
   function overview(c) {
     const stories = c.store.listStories().map((s) => ({
-      key: s.key, title: s.title, url: s.url, epic: s.epic, updatedAt: s.updatedAt, suiteOnly: s.suiteOnly || null,
+      key: s.key, title: s.title, url: s.url, epic: s.epic, updatedAt: s.updatedAt, suiteOnly: s.suiteOnly || null, charterOnly: !!s.charterOnly,
       stages: Object.fromEntries(STAGES.map((n) => [n, s.stages[n].status])),
       running: c.pipeline.jobs.has(s.key) ? c.pipeline.jobs.get(s.key).stage : null,
       cost: STAGES.reduce((a, n) => a + (Number(s.stages[n].costUsd) || 0), 0),
@@ -204,6 +209,7 @@ function createHub({ projectRoot = null, port = 7380, token = crypto.randomBytes
     }));
     return {
       pid: c.pid, stages: STAGES, labels: STAGE_LABELS, stories, runs: listRuns(c.root), suites: listSuites(c.root),
+      savedSuites: savedSuites.read(c.root), caseCatalog: savedSuites.catalog(c.root),
       settings: c.store.settings(), phases: PHASES, modelChoices: MODEL_CHOICES, efforts: EFFORTS,
       setup: setup.setupStatus(c.root, { claude: claudeCheck }), tasks: tasks.all(c.pid),
     };
@@ -336,6 +342,7 @@ function createHub({ projectRoot = null, port = 7380, token = crypto.randomBytes
     if (R('overview', 'GET')) return ok(overview(c));
     if (R('setup', 'GET')) return ok({ status: setup.setupStatus(c.root, { claude: claudeCheck }), quick: setup.readQuickSettings(c.root), secrets: setup.listSecrets(c.root), tasks: tasks.all(c.pid) });
     if (R('quick-settings', 'PUT')) { const q = setup.saveQuickSettings(c.root, body); emit({ type: 'setup', pid: c.pid }); return ok(q); }
+    if (R('mobile', 'POST') && r[1] === 'preflight') return ok(setup.mobilePreflight(c.root));
     if (R('secrets', 'PUT')) { const s = setup.setSecret(c.root, body.name, body.value); emit({ type: 'setup', pid: c.pid }); return ok(s); }
     if (R('permissions', 'POST')) { const s = setup.applyPermissions(c.root); emit({ type: 'setup', pid: c.pid }); return ok(s); }
     if (R('jira-test', 'POST')) return ok(await setup.testJira(c.root, { fetch }));
@@ -354,18 +361,33 @@ function createHub({ projectRoot = null, port = 7380, token = crypto.randomBytes
       return ok(tasks.run(c.pid, r[1], setup.setupTaskSteps(r[1], c.root), { cwd: c.root, onDone: () => emit({ type: 'setup', pid: c.pid }) }), 202);
     }
     if (R('settings', 'PUT')) { const s = c.store.saveSettings(body); emit({ type: 'settings', pid: c.pid }); return ok(s); }
+    if (R('test-data', 'GET')) return ok(testData.read(c.root));
+    if (R('test-data', 'PUT')) return ok(testData.save(c.root, body.scope, body.storyKey, body.fixture));
+    if (R('test-data', 'POST') && r[1] === 'remove') return ok(testData.remove(c.root, body.scope, body.storyKey, body.name));
     if (R('jira', 'GET') && r[1] === 'search') return ok({ issues: await jiraSearch(c, url.searchParams.get('q')) });
+    if (R('explore', 'POST')) return ok(c.pipeline.runCharter({ kind: 'exploratory', charter: body.charter }), 202);
+    if (r[0] === 'suites' && r[1] && m === 'PUT') return ok(savedSuites.save(c.root, r[1], body.cases));
     if (R('suites', 'POST') && r[1] === 'run') return ok(c.pipeline.runSuite(String(body.suite || ''), { mode: body.mode }), 202);
 
     if (r[0] === 'runs' && r[1]) {
       const runId = r[1];
       if (m === 'GET' && !r[2]) return ok(c.bugs.view(runId));
+      if (m === 'POST' && r[2] === 'ad-hoc') return ok(c.pipeline.runCharter({ kind: 'ad-hoc', charter: body.charter, sourceRunId: runId }), 202);
       if (m === 'POST' && r[2] === 'rerun-failed') {
         const v = c.bugs.view(runId);
-        const failed = [...new Set((v.summary.testCases || []).filter((t) => ['failed', 'blocked', 'flaky'].includes(t.status) && t.spec).map((t) => t.spec))];
+        const selected = (v.summary.testCases || []).filter((t) => ['failed', 'blocked', 'flaky'].includes(t.status) && t.spec);
+        const failed = [...new Set(selected.map((t) => t.spec))];
         if (!failed.length) return ok({ error: 'this run has no failed specs to re-run' }, 409);
         const suite = failed[0].split('/').slice(1, -1).join('/') || failed[0].split('/')[1];
-        return ok(c.pipeline.runSuite(suite, { mode: body.mode, specs: failed }), 202);
+        const perSpec = new Map();
+        for (const t of selected) {
+          const n = /^\s*(\d+)[.)]/.exec(t.name || '');
+          if (!n) continue;
+          if (!perSpec.has(t.spec)) perSpec.set(t.spec, new Set());
+          perSpec.get(t.spec).add(Number(n[1]));
+        }
+        const stateful = savedSuites.catalog(c.root).some((row) => row.stateful && failed.includes(row.spec));
+        return ok(c.pipeline.runSuite(suite, { mode: body.mode, specs: failed, scenarioSelection: !stateful && perSpec.size === failed.length ? perSpec : null }), 202);
       }
       if (r[2] === 'bugs') {
         if (m === 'POST' && r[3] === 'draft') return ok(c.bugs.draft(runId, body), 202);
@@ -394,6 +416,7 @@ function createHub({ projectRoot = null, port = 7380, token = crypto.randomBytes
         case 'gaps': return ok(c.pipeline.gaps(key), 202);
         case 'answers': return ok(c.pipeline.saveAnswers(key, body.answers));
         case 'cases': return m === 'PUT' ? ok(c.pipeline.updateCase(key, r[3], body)) : ok(c.pipeline.cases(key), 202);
+        case 'uat': return r[3] === 'add' ? ok(c.pipeline.addUatCase(key, body.id)) : ok(c.pipeline.uat(key), 202);
         case 'validate': return ok(await c.pipeline.validate(key, body));
         case 'create': return ok(await c.pipeline.create(key, body));
         case 'spec': return ok(c.pipeline.spec(key, body));
@@ -417,7 +440,7 @@ function createHub({ projectRoot = null, port = 7380, token = crypto.randomBytes
       return;
     }
     if (url.pathname === '/favicon.ico') { res.writeHead(204); res.end(); return; }
-    const tokenOk = req.headers['x-hub-token'] === token || url.searchParams.get('t') === token;
+    const tokenOk = req.headers['x-hub-token'] === token || (req.method === 'GET' && (url.pathname === '/files' || url.pathname === '/api/events') && url.searchParams.get('t') === token);
     if (!tokenOk) { sendJson(res, 403, { error: 'forbidden — open the hub from the link it printed' }); return; }
     if (req.method === 'GET' && url.pathname === '/files') {
       try { serveFile(res, ctx(String(url.searchParams.get('pid'))).root, url.searchParams.get('p')); }
