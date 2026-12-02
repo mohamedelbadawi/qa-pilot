@@ -8,7 +8,7 @@ const path = require('node:path');
 const { EventEmitter } = require('node:events');
 const { PassThrough } = require('node:stream');
 const { createStore, PHASES } = require('./lib/store.js');
-const { createPipeline } = require('./lib/stages.js');
+const { createPipeline, comparableRuns, listRuns } = require('./lib/stages.js');
 const savedSuites = require('./lib/suites.js');
 const prompts = require('./lib/prompts.js');
 
@@ -200,6 +200,64 @@ const fakePrepare = (root) => {
     const summary = JSON.parse(fs.readFileSync(path.join(dir, 'executions', 'execu_x', 'run-summary.json'), 'utf8'));
     assert.deepStrictEqual(summary.testCases.map((c) => c.name), ['2. second']);
     assert.strictEqual(summary.summary.total, 1);
+  });
+
+  await test('retry runs independent failures and complete stateful chains in a separate run', async () => {
+    const dir = project();
+    const spec = 'test/S1/a.md';
+    const chain = 'test/S1/chain.md';
+    fs.writeFileSync(path.join(dir, spec), '# Independent\n\n## Scenarios\n1. **passed earlier**\n2. **retry me**\n3. **blocked earlier**\n');
+    fs.writeFileSync(path.join(dir, chain), '# Chain\nStateful: yes\n\n## Scenarios\n1. **set up**\n2. **check state**\n');
+    const original = {
+      testCases: [
+        { spec, name: '1. passed earlier', status: 'passed' },
+        { spec, name: '2. retry me', status: 'failed' },
+        { spec, name: '3. blocked earlier', status: 'blocked' },
+        { spec: chain, name: '1. set up', status: 'passed' },
+        { spec: chain, name: '2. check state', status: 'failed' },
+      ],
+    };
+    const originalDir = path.join(dir, 'executions', 'execu_original');
+    fs.mkdirSync(originalDir, { recursive: true });
+    const originalSummary = path.join(originalDir, 'run-summary.json');
+    fs.writeFileSync(originalSummary, JSON.stringify(original));
+
+    const retry = savedSuites.retryPlan(dir, original);
+    assert.deepStrictEqual(retry.unresolved, []);
+    assert.deepStrictEqual(retry.cases.map((r) => r.id), [`${spec}#2`, `${chain}#1`, `${chain}#2`]);
+    const stale = { testCases: [{ spec, name: '2. unrelated title', status: 'failed' }] };
+    assert.strictEqual(savedSuites.retryPlan(dir, stale).unresolved.length, 1);
+
+    const store = createStore(dir); const seen = [];
+    const p = createPipeline({ store, spawn: fakeSpawn(seen, verdicts()), prepare: fakePrepare, browser: fakeBrowser([]) });
+    const r = p.retryRun('execu_original', retry.cases);
+    await until(() => store.getStory(r.key).stages.run.status === 'done');
+    assert.strictEqual(seen.length, 2);
+    assert.match(argOf(seen[1], '-p'), /a stateful chain/);
+    const [result] = listRuns(dir).filter((run) => run.id !== 'execu_original');
+    assert.deepStrictEqual(result.cases.map((r) => r.name), ['2. retry me', '1. set up', '2. check state']);
+    assert.strictEqual(result.hub.sourceRunId, 'execu_original');
+    assert.deepStrictEqual(JSON.parse(fs.readFileSync(originalSummary, 'utf8')), original);
+  });
+
+  await test('run comparisons match scope, mode, and the default environment target', async () => {
+    const dir = project();
+    fs.mkdirSync(path.join(dir, 'config'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'environments'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'config', 'project.json'), JSON.stringify({ defaultEnvironment: 'qc' }));
+    const envFile = path.join(dir, 'environments', 'qc.json');
+    fs.writeFileSync(envFile, JSON.stringify({ portalUrl: 'https://shop.example.com' }));
+    const store = createStore(dir);
+    const p = createPipeline({ store, spawn: fakeSpawn([], verdicts()), prepare: fakePrepare, browser: fakeBrowser([]) });
+    const r = p.runSuite('S1', { mode: 'single' });
+    await until(() => store.getStory(r.key).stages.run.status === 'done');
+    const runs = listRuns(dir);
+    const compare = () => comparableRuns(dir, runs, 'S1', store.settings());
+    assert.strictEqual(compare().single.costUsd, 0.01);
+    assert(Number.isFinite(compare().single.durationMs));
+    assert.strictEqual(compare().efficient, undefined);
+    fs.writeFileSync(envFile, JSON.stringify({ portalUrl: 'https://other.example.com' }));
+    assert.deepStrictEqual(compare(), {});
   });
 
   await test('exploratory charter writes a brief and a run summary without reading the full skill', async () => {

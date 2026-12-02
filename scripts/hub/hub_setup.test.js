@@ -239,6 +239,16 @@ function req(base, method, p, { body, token } = {}) {
     const draftCall = calls.find((c) => c.args[0] === '-p');
     assert.strictEqual(draftCall.args[draftCall.args.indexOf('--tools') + 1], '', 'drafting has no tools');
     assert.strictEqual((await req(base, 'POST', P(`/runs/${RUN}/bugs/file`), { token: T, body: { approve: true } })).status, 409, 'no plan yet');
+    const draftPath = P(`/runs/${RUN}/bugs/${d.n}`);
+    const edit = { title: d.title, expected: 'The edited expected result', priority: 'Urgent' };
+    await req(base, 'PUT', draftPath, { token: T, body: edit });
+    const invalid = await req(base, 'POST', P(`/runs/${RUN}/bugs/validate`), { token: T });
+    const priority = invalid.json.bugs[0].out.blocked.find((field) => field.field === 'priority');
+    assert.deepStrictEqual(priority.allowedValues, ['Highest', 'High', 'Medium', 'Low']);
+    const choices = await req(base, 'GET', P('/jira/choices'), { token: T });
+    assert.deepStrictEqual(choices.json.bugPriorities, priority.allowedValues);
+    await req(base, 'PUT', draftPath, { token: T, body: { priority: 'High' } });
+    assert.strictEqual((await req(base, 'GET', P(`/runs/${RUN}`), { token: T })).json.drafts[0].expected, edit.expected);
     const plan = await req(base, 'POST', P(`/runs/${RUN}/bugs/validate`), { token: T });
     assert.strictEqual(plan.json.ok, true, JSON.stringify(plan.json.bugs));
     assert.deepStrictEqual(plan.json.bugs[0].out.plan.map((x) => x.step), ['create-bug', 'upload-attachment', 'link-story', 'link-test-case']);

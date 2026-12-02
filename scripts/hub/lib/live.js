@@ -88,12 +88,28 @@ function matchScenario(rows, name, spec) {
   return pool.find((r) => norm(r.name) === t) || pool.find((r) => norm(r.name).includes(t) || t.includes(norm(r.name))) || null;
 }
 
-// summary.testCases → status per scenario id (by spec + number/name).
+// Resolve a recorded result against current specs without guessing across files, or
+// treating a reused scenario number as the same test after the title changes.
+function recordedScenario(rows, result) {
+  if (typeof result.spec !== 'string' || typeof result.name !== 'string' || !result.spec || !result.name) return null;
+  const lead = /^\s*(\d+)[.)]/.exec(result.name);
+  const title = clean(result.name.replace(/^\s*\d+[.)]\s*/, '')).replace(/\*\*|__|`/g, '');
+  const candidates = rows.filter((r) => r.spec === result.spec &&
+    (!result.scenarioId || r.id === result.scenarioId) &&
+    (!lead || r.n === Number(lead[1])) &&
+    clean(r.name.replace(/^\s*\d+[.)]\s*/, '')).replace(/\*\*|__|`/g, '') === title);
+  return candidates.length === 1 ? candidates[0] : null;
+}
+
+// summary.testCases → status per scenario id.
 function statusFromSummary(rows, summary) {
   const by = new Map();
   for (const tc of (summary && summary.testCases) || []) {
-    const r = matchScenario(rows, tc.name, tc.spec || undefined) || matchScenario(rows, tc.name);
-    if (r && STATUSES.includes(tc.status)) by.set(r.id, { status: tc.status, name: tc.name, durationMs: tc.durationMs || null, steps: tc.steps || [], screenshots: tc.screenshots || [] });
+    const r = tc.spec ? recordedScenario(rows, tc) : (() => {
+      const candidates = rows.filter((r) => recordedScenario([r], { ...tc, spec: r.spec }));
+      return candidates.length === 1 ? candidates[0] : null;
+    })();
+    if (r && STATUSES.includes(tc.status)) by.set(r.id, tc);
   }
   return by;
 }
@@ -121,22 +137,32 @@ function screenshotsIn(root, runDir) {
 //   shots    screenshotsIn(root, runDir) — files named s<N>-… are shown under scenario N while running
 function buildLive({ L, progress, summary, filed = [], finished = false, runDir = null, shots = [] }) {
   if (!L) return null;
-  const inRun = (p) => (!p ? null : /^executions\//.test(p) || !runDir ? p : `${runDir}/${String(p).replace(/^\.?\//, '')}`);
+  const inRun = (p) => {
+    if (typeof p !== 'string' || !p || path.isAbsolute(p) || p.split('/').includes('..')) return null;
+    if (!runDir) return p;
+    if (/^executions\//.test(p)) return p.startsWith(`${runDir}/`) ? p : null;
+    return `${runDir}/${p.replace(/^\.\//, '')}`;
+  };
   const oneSpec = new Set(L.rows.map((r) => r.spec)).size <= 1;
   const prog = (progress && progress.scenarios) || {};
   const fromSummary = summary ? statusFromSummary(L.rows, summary) : new Map();
-  const defects = ((summary && summary.defects) || []).map((d, i) => ({ key: String(d.id != null ? d.id : i + 1), title: d.title, severity: d.severity, scenario: d.scenario || null }));
+  const defects = ((summary && summary.defects) || []).map((d, i) => ({ key: String(d.id != null ? d.id : i + 1), title: d.title, severity: d.severity, scenario: d.scenario || null, spec: d.spec || null, expected: d.expected, actual: d.actual, evidence: (d.evidence || []).map(inRun).filter(Boolean) }));
   const rows = L.rows.map((r) => {
     const p = prog[r.id] || {};
-    const s = fromSummary.get(r.id);
-    let status = s ? s.status : p.status && STATUSES.includes(p.status) ? p.status : finished ? 'notrun' : 'pending';
+    const s = r.result || fromSummary.get(r.id);
+    const steps = Array.isArray(s?.steps) ? s.steps : [];
+    let status = STATUSES.includes(s?.status) ? s.status : STATUSES.includes(p.status) ? p.status : finished ? 'notrun' : 'pending';
     if (finished && (status === 'running' || status === 'pending')) status = 'notrun'; // the run ended before reaching it
     return {
-      ...r, status, note: p.note || null, startedAt: p.startedAt || null, endedAt: p.endedAt || null,
+      id: r.id, spec: r.spec, n: r.n, name: r.name, jira: r.jira,
+      status, note: p.note || s?.note || null, startedAt: p.startedAt || s?.startedAt || null, endedAt: p.endedAt || s?.endedAt || null,
+      steps,
+      blockedBy: s?.blockedBy || null,
       durationMs: s && s.durationMs ? s.durationMs : p.startedAt && p.endedAt ? Date.parse(p.endedAt) - Date.parse(p.startedAt) : null,
       evidence: [...new Set([
         ...(p.evidence || []),
         ...((s && s.screenshots) || []).map((x) => inRun(x.path)).filter(Boolean),
+        ...steps.flatMap((x) => (x.evidence || []).map((e) => inRun(typeof e === 'string' ? e : e.path))).filter(Boolean),
         ...(oneSpec ? shots.filter((f) => new RegExp(`/s${r.n}[-_.][^/]*$`).test(f)) : []),
       ])],
       bugs: [],
@@ -144,7 +170,8 @@ function buildLive({ L, progress, summary, filed = [], finished = false, runDir 
   });
   const orphan = [];
   for (const d of defects) {
-    const row = d.scenario ? matchScenario(L.rows, d.scenario) : null;
+    const candidates = d.scenario ? L.rows.filter((r) => recordedScenario([r], { name: d.scenario, spec: d.spec || r.spec })) : [];
+    const row = candidates.length === 1 ? candidates[0] : null;
     const f = filed.find((x) => x.defectKey === d.key) || null;
     const bug = { ...d, filed: f ? { key: f.key, url: f.url } : null };
     const target = row && rows.find((r) => r.id === row.id);
@@ -168,4 +195,4 @@ function testCaseKeyFor(root, summary, defect) {
   return r && r.jira ? r.jira : null;
 }
 
-module.exports = { parseSpecScenarios, scenarioBlocks, scenariosFor, matchScenario, buildLive, screenshotsIn, testCaseKeyFor, statusFromSummary, STATUSES, FINAL };
+module.exports = { parseSpecScenarios, scenarioBlocks, scenariosFor, matchScenario, buildLive, screenshotsIn, testCaseKeyFor, recordedScenario, statusFromSummary, STATUSES, FINAL };

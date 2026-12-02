@@ -53,6 +53,7 @@ function fakeJira() {
   const routes = [
     { match: '/rest/api/3/issue/PROJ-9?', json: STORY },
     { match: '/rest/api/3/issue/PROJ-1?', json: EPIC },
+    { match: '/rest/api/3/issue/PROJ-72?', json: () => ({ key: 'PROJ-72', fields: { issuelinks: [{ type: { name: 'Relates', inward: 'inward test label', outward: 'outward test label' }, [fn.linkAlreadyExists ? 'inwardIssue' : 'outwardIssue']: { key: 'PROJ-9' } }] } }) },
     { method: 'POST', match: '/search/jql', json: (c) => (String(c.body).includes('summary ~') || String(c.body).includes('text ~') ? { issues: [{ key: 'PROJ-9', fields: { summary: 'Customer leaves a review', status: { name: 'Ready' } } }] } : { issues: [] }) },
     { match: '/issue/createmeta/PROJ/issuetypes/10004', json: { total: 3, fields: [{ fieldId: 'summary', required: true }, { fieldId: 'description' }, { fieldId: 'assignee' }] } },
     { match: '/issue/createmeta/PROJ/issuetypes', json: { issueTypes: [{ id: '10001', name: 'Story' }, { id: '10004', name: 'Task' }] } },
@@ -67,6 +68,11 @@ function fakeJira() {
     calls.push(call);
     for (const r of routes) {
       if ((r.method || 'GET') !== call.method || !call.url.includes(r.match)) continue;
+      if (call.method === 'POST' && call.url.endsWith('/issue') && fn.createRejection) {
+        return { ok: false, status: fn.createRejection, text: async () => '{"errorMessages":["Correct Jira field before submitting"]}' };
+      }
+      const failLink = call.method === 'POST' && call.url.endsWith('/issueLink') && fn.failSecondLink && call.body.includes('PROJ-72');
+      if (failLink) return { ok: false, status: 503, text: async () => '{"errorMessages":["Link temporarily unavailable"]}' };
       const status = r.status || 200;
       const json = typeof r.json === 'function' ? r.json(call) : r.json;
       return { ok: status < 300, status, text: async () => (r.text !== undefined ? r.text : JSON.stringify(json || {})) };
@@ -321,11 +327,32 @@ function req(base, method, p, { body, token, host } = {}) {
     assert.strictEqual((await story()).stages.select.status, 'waiting');
   });
 
-  await test('approve → creates on Jira → spec with keys, answers and open questions', async () => {
+  await test('approve → link failure → retry the existing case → spec with Jira keys and answers', async () => {
     const v = await req(base, 'POST', `${K}/validate`, { token: T, body: { selected: [1, 2], artifactType: 'Task', linkType: 'Relates' } });
-    const c = await req(base, 'POST', `${K}/create`, { token: T, body: { approve: true, planHash: v.json.hash } });
+    jira.failSecondLink = true;
+    const approval = { token: T, body: { approve: true, planHash: v.json.hash } };
+    const c = await req(base, 'POST', `${K}/create`, approval);
     assert.strictEqual(c.status, 200, c.text);
-    assert.strictEqual(c.json.ok, true, JSON.stringify(c.json));
+    assert.strictEqual(c.json.ok, false, JSON.stringify(c.json));
+    assert.deepStrictEqual(c.json.ledger.map((w) => w.status), ['done', 'done', 'done', 'failed']);
+    assert.strictEqual((await req(base, 'POST', `${K}/create`, approval)).status, 409);
+    const retry = (caseIndex, issueId = 'PROJ-72') => req(base, 'POST', `${K}/retry-case-link`, { token: T, body: { caseIndex, issueId } });
+    assert.strictEqual((await retry(2)).status, 409);
+    assert.strictEqual((await retry(1, 'PROJ-71')).status, 409);
+    const before = jira.calls.length;
+    const failed = await retry(1);
+    assert.strictEqual(failed.json.ok, false, failed.text);
+    assert.strictEqual((await story()).created.ledger.at(-1).status, 'failed');
+    jira.failSecondLink = false;
+    jira.linkAlreadyExists = true;
+    const repaired = await retry(1);
+    assert.strictEqual(repaired.json.ok, true, repaired.text);
+    assert.strictEqual((await story()).created.ledger.at(-1).status, 'done');
+    assert.strictEqual(repaired.json.ledger.at(-1).id, 'PROJ-72');
+    assert.strictEqual((await retry(1)).json.ok, true);
+    assert.deepStrictEqual(jira.calls.slice(before).filter((call) => call.method === 'POST').map((call) => JSON.parse(call.body)), [{
+      type: { name: 'Relates' }, outwardIssue: { key: 'PROJ-72' }, inwardIssue: { key: 'PROJ-9' },
+    }]);
     assert.deepStrictEqual(c.json.ledger.map((w) => w.caseIndex), [0, 0, 1, 1]);
     assert.strictEqual((await story()).stages.create.created, 2);
     const sp = await req(base, 'POST', `${K}/spec`, { token: T, body: { target: 'https://shop.example.com/p/1' } });
@@ -357,6 +384,50 @@ function req(base, method, p, { body, token, host } = {}) {
     const ov = (await req(base, 'GET', P('/overview'), { token: T })).json;
     assert.strictEqual(ov.runs[0].defects[0].title, 'Length not enforced');
     assert.strictEqual(ov.stories[0].created, 2);
+  });
+
+  await test('new case selections can be created once after a prior creation plan', async () => {
+    const store = hub.ctx(PID).store;
+    const drafts = store.readArtifact('PROJ-9', 'cases');
+    drafts.cases.push({ ...drafts.cases[0], id: 99, title: 'Shopper || Reviews || empty reviewer name' });
+    store.writeArtifact('PROJ-9', 'cases', drafts);
+    const v = await req(base, 'POST', `${K}/validate`, { token: T, body: { selected: [99], artifactType: 'Task', linkType: 'Relates' } });
+    assert.strictEqual(v.json.ok, true, v.text);
+    const approval = { token: T, body: { approve: true, planHash: v.json.hash } };
+    jira.createRejection = 400;
+    const rejected = await req(base, 'POST', `${K}/create`, approval);
+    assert.strictEqual(rejected.json.ledger[0].httpStatus, 400, rejected.text);
+    assert.strictEqual(rejected.json.canRetryCreation, true);
+    jira.createRejection = null;
+    const before = jira.calls.length;
+    const results = await Promise.all([req(base, 'POST', `${K}/create`, approval), req(base, 'POST', `${K}/create`, approval)]);
+    assert.deepStrictEqual(results.map((result) => result.status).sort(), [200, 409]);
+    assert.strictEqual(jira.calls.slice(before).filter((call) => call.method === 'POST' && call.url.endsWith('/issue')).length, 1);
+    const created = (await story()).created;
+    assert.deepStrictEqual(created.created.testCases.map((entry) => entry.id), ['PROJ-73']);
+    assert.deepStrictEqual(created.previousTestCases.map((entry) => entry.id), ['PROJ-71', 'PROJ-72']);
+  });
+
+  await test('an unexpected Jira execution error leaves the stage failed and prevents a duplicate resubmission', async () => {
+    const store = hub.ctx(PID).store;
+    const drafts = store.readArtifact('PROJ-9', 'cases');
+    drafts.cases.push({ ...drafts.cases[0], id: 100, title: 'Shopper || Reviews || review data is retained' });
+    store.writeArtifact('PROJ-9', 'cases', drafts);
+    const v = await req(base, 'POST', `${K}/validate`, { token: T, body: { selected: [100], artifactType: 'Task', linkType: 'Relates' } });
+    assert.strictEqual(v.json.ok, true, v.text);
+    const approval = { token: T, body: { approve: true, planHash: v.json.hash } };
+    const script = require('../../skills/test-design/scripts/create-cases.js');
+    const run = script.run;
+    try {
+      script.run = async () => { throw new Error('Jira execution interrupted'); };
+      const failed = await req(base, 'POST', `${K}/create`, approval);
+      assert.strictEqual(failed.json.ok, false, failed.text);
+      assert.match(failed.json.error.message, /interrupted/);
+    } finally {
+      script.run = run;
+    }
+    assert.strictEqual((await story()).stages.create.status, 'failed');
+    assert.strictEqual((await req(base, 'POST', `${K}/create`, approval)).status, 409);
   });
 
   await test('one job per story at a time; cancel stops it', async () => {

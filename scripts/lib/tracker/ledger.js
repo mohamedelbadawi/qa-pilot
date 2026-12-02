@@ -31,7 +31,7 @@ class WritePlan {
   }
 
   // Run the plan. Stops at the first failure; later intents stay 'not-attempted'.
-  async execute() {
+  async execute({ includeHttpStatus = false } = {}) {
     const ledger = this.intents.map((i) => ({ step: i.step, describe: i.describe, status: 'not-attempted' }));
     for (let i = 0; i < this.intents.length; i++) {
       const entry = ledger[i];
@@ -43,6 +43,7 @@ class WritePlan {
       } catch (e) {
         entry.status = 'failed';
         entry.reason = e && e.message ? e.message : String(e);
+        if (includeHttpStatus && e?.name === 'TrackerError' && Number.isInteger(e.status)) entry.httpStatus = e.status;
         break; // fail closed: no retry, no cleanup, nothing after the failure
       }
     }
