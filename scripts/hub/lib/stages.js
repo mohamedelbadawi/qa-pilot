@@ -146,7 +146,7 @@ function createPipeline({ store, emit = () => {}, claudeBin = 'claude', spawn, e
     const pick = store.modelFor(phase);
     log(key, stage, `▶ model ${pick.model || 'default'}${pick.effort ? ` · effort ${pick.effort}` : ''} (${phase === 'uicheck' ? 'design-check setting' : `${phase} setting`})`);
     const { child, done } = runClaude(
-      { model: pick.model, effort: pick.effort, maxBudgetUsd: settings.maxBudgetUsd, ...opts },
+      { model: pick.model, effort: pick.effort, maxBudgetUsd: settings.maxBudgetUsd, lean: true, ...opts },
       { cwd: root, claudeBin, spawn, env, onLine: (l) => log(key, stage, l) },
     );
     const startedAt = Date.now();
@@ -171,21 +171,24 @@ function createPipeline({ store, emit = () => {}, claudeBin = 'claude', spawn, e
   // its own short session with only that scenario's text, records the verdict live, carries
   // site-wide issues forward as known, keeps the whole run within its budget, and writes
   // run-summary.json, report.md and the HTML report itself.
-  async function runEfficient(jobKey, { prep, specFiles, settings, progressRel }) {
+  async function runEfficient(jobKey, { prep, specFiles, settings, progressRel, single = false }) {
     const t0 = Date.now();
     const job = { stage: 'run', child: null, startedAt: t0, cancelled: false };
     jobs.set(jobKey, job);
     const progress = require('../progress.js');
     const mark = (spec, n, status, note, evidence) => progress.run(['--file', progressRel, '--spec', spec, '--scenario', String(n), '--status', status,
       ...(note ? ['--note', note] : []), ...(evidence ? ['--evidence', evidence] : [])], { cwd: root });
-    const totals = { costUsd: 0, usage: { input: 0, cacheWrite: 0, cacheRead: 0, output: 0, turns: 0 }, toolCalls: 0, sessions: 0 };
+    const totals = { costUsd: 0, usage: { input: 0, cacheWrite: 0, cacheRead: 0, output: 0, turns: 0 }, toolCalls: 0, sessions: 0, outputs: new Map() };
     const groups = [];
     for (const spec of specFiles) {
       let text = ''; try { text = fs.readFileSync(path.join(root, spec), 'utf8'); } catch { continue; }
       const sb = live.scenarioBlocks(text);
       if (!sb.blocks.length) continue;
-      if (sb.stateful) groups.push({ spec, header: sb.header, blocks: sb.blocks });
-      else for (const b of sb.blocks) groups.push({ spec, header: sb.header, blocks: [b] });
+      const target = (sb.header.find((h) => /^Target:/i.test(h)) || '').replace(/^Target:\s*/i, '').trim();
+      // single: one session per spec (the comparison mode); otherwise one per test case,
+      // except a stateful spec, which always keeps its chain in one session.
+      if (sb.stateful || single) groups.push({ spec, header: sb.header, blocks: sb.blocks, chain: sb.stateful, target });
+      else for (const b of sb.blocks) groups.push({ spec, header: sb.header, blocks: [b], chain: false, target });
     }
     const total = groups.reduce((a, g) => a + g.blocks.length, 0);
     const cases = []; const siteWide = []; const known = [];
@@ -203,10 +206,14 @@ function createPipeline({ store, emit = () => {}, claudeBin = 'claude', spawn, e
         const pick = store.modelFor(phase);
         log(jobKey, 'run', `▶ test case ${position}: ${g.blocks.map((b) => b.name).join(' → ')} · ${pick.model || 'default'}${pick.effort ? ` · ${pick.effort}` : ''}`);
         const caseStart = Date.now();
+        // Clean state for every session (cookies, storage) and the start page already open —
+        // free for the hub, and it stops one test case's cart leaking into the next.
+        const startUrl = settings.targetUrl || g.target || prep.portalUrl || null;
+        try { await browser.reset(root, prep.session, startUrl); } catch (e) { log(jobKey, 'run', `⚠ browser reset: ${e.message}`); }
         const { child, done } = runClaude({
-          prompt: prompts.scenarioCard({ pluginRoot: PLUGIN_ROOT, spec: g.spec, header: g.header, blocks: g.blocks, ...prep, target: settings.targetUrl, known, position }),
-          jsonSchema: prompts.SCENARIO_RESULT_SCHEMA, tools: prompts.CARD_TOOLS, allowedTools: prompts.CARD_ALLOWED_TOOLS,
-          disallowedTools: prompts.RUN_DISALLOWED_TOOLS, permissionMode: 'acceptEdits',
+          prompt: prompts.scenarioCard({ pluginRoot: PLUGIN_ROOT, spec: g.spec, header: g.header, blocks: g.blocks, ...prep, target: settings.targetUrl, known, position, startUrl, chain: g.chain, progressFile: g.blocks.length > 1 ? progressRel : null }),
+          jsonSchema: prompts.SCENARIO_RESULT_SCHEMA, tools: prompts.CARD_TOOLS, allowedTools: prompts.CARD_ALLOWED_TOOLS, lean: true,
+          disallowedTools: [...prompts.RUN_DISALLOWED_TOOLS, ...prompts.cardDisallowed(phase)], permissionMode: 'acceptEdits',
           model: pick.model, effort: pick.effort, maxBudgetUsd: Math.max(0.1, Math.round(remaining * 100) / 100),
         }, { cwd: root, claudeBin, spawn, env, onLine: (l) => log(jobKey, 'run', `   ${l}`) });
         job.child = child;
@@ -216,6 +223,7 @@ function createPipeline({ store, emit = () => {}, claudeBin = 'claude', spawn, e
         totals.costUsd += r.costUsd || 0;
         totals.toolCalls += r.toolCalls || 0;
         for (const k of Object.keys(totals.usage)) totals.usage[k] += (r.usage && r.usage[k]) || 0;
+        for (const o of r.outputs || []) { const cur = totals.outputs.get(o.name) || { chars: 0, count: 0 }; totals.outputs.set(o.name, { chars: cur.chars + o.chars, count: cur.count + o.count }); }
         const o = r.ok ? structuredFrom(r, 'results') : null;
         const list = o && Array.isArray(o.results) ? o.results.map(coerceJson).filter((x) => x && typeof x === 'object') : [];
         const each = Math.round((Date.now() - caseStart) / g.blocks.length);
@@ -250,11 +258,14 @@ function createPipeline({ store, emit = () => {}, claudeBin = 'claude', spawn, e
     const summary = writeRunArtifacts(root, { prep, specFiles, settings, cases, siteWide, total, t0, stopped });
     await makeHtmlReport(root, prep.runDir);
     const u = totals.usage;
-    log(jobKey, 'run', `Σ ${totals.sessions} session(s) · ${totals.toolCalls} tool calls · tokens: ${u.input} new input, ${u.cacheWrite} cache write, ${u.cacheRead} cache read, ${u.output} output · $${totals.costUsd.toFixed(3)}`);
+    log(jobKey, 'run', `Σ ${totals.sessions} session(s) · ${totals.toolCalls} tool calls · ${u.turns} turns · tokens: ${u.input} new input, ${u.cacheWrite} cache write, ${u.cacheRead} cache read, ${u.output} output · $${totals.costUsd.toFixed(3)}`);
+    const big = [...totals.outputs.entries()].sort((a, b) => b[1].chars - a[1].chars).slice(0, 5);
+    if (big.length) log(jobKey, 'run', `Σ largest tool outputs: ${big.map(([n, v]) => `${n} ${(v.chars / 1000).toFixed(1)}k chars ×${v.count}`).join(' · ')}`);
     log(jobKey, 'run', `${stopped ? '⚠' : '✔'} ${prep.runDir}: ${countsLine(summary.summary)}${stopped ? ` — stopped: ${stopped}` : ''}`);
     end(jobKey, 'run', {
       status: cases.some((c) => c.status !== 'notrun') ? 'done' : 'failed', runDir: prep.runDir, summary: summary.summary,
-      costUsd: totals.costUsd, usage: u, toolCalls: totals.toolCalls, sessions: totals.sessions, durationMs: Date.now() - t0,
+      costUsd: totals.costUsd, usage: u, toolCalls: totals.toolCalls, sessions: totals.sessions, durationMs: Date.now() - t0, mode: single ? 'single' : 'efficient',
+      outputs: Object.fromEntries(big.map(([n, v]) => [n, v])),
       model: store.modelFor('run').model || null, effort: store.modelFor('run').effort || null, ...(stopped ? { error: stopped } : {}),
     });
   }
@@ -520,8 +531,10 @@ function createPipeline({ store, emit = () => {}, claudeBin = 'claude', spawn, e
       if (!SUITE_RE.test(String(suite)) || String(suite).includes('..')) throw httpError(400, `bad suite name "${suite}"`);
       if (!fs.existsSync(path.join(root, 'test', suite))) throw httpError(404, `test/${suite} does not exist`);
       const settings = store.settings();
-      const asked = mode === 'parallel' ? 'parallel' : mode === 'efficient' || mode === 'sequential' ? 'efficient' : settings.runMode;
-      const runMode = asked === 'parallel' ? 'parallel' : 'efficient';
+      // 'sequential' (older settings) always meant one browser, one session → single.
+      const pickMode = (m) => (m === 'sequential' ? 'single' : m);
+      const asked = ['parallel', 'efficient', 'single', 'sequential'].includes(mode) ? pickMode(mode) : pickMode(settings.runMode);
+      const runMode = asked === 'parallel' ? 'parallel' : asked === 'efficient' ? 'efficient' : 'single';
       const onlySpecs = Array.isArray(specs) ? [...new Set(specs.map(String))].filter((f) => /^test\/[^\0]+\.md$/.test(f) && !f.includes('..') && fs.existsSync(path.join(root, f))) : null;
       if (Array.isArray(specs) && !onlySpecs.length) throw httpError(400, 'none of those spec files exist any more');
       const jobKey = key || store.createStory(`SUITE-${(hashOf(suite).replace(/\D/g, '') || '1').slice(0, 6)}`, { title: `Suite ${suite}`, suiteOnly: suite }).key;
@@ -533,7 +546,7 @@ function createPipeline({ store, emit = () => {}, claudeBin = 'claude', spawn, e
       const progressRel = path.relative(root, store.artifactPath(jobKey, 'progress')).split(path.sep).join('/');
       // Efficient mode: the hub does the setup (drivers, tool check, run folder, settings) with
       // plain scripts — no tokens — and hands Claude a short run card instead of the skill docs.
-      const prep = runMode === 'efficient' ? prepare(root, specFiles, settings) : null;
+      const prep = runMode !== 'parallel' ? prepare(root, specFiles, settings) : null;
       begin(jobKey, 'run');
       try { fs.rmSync(store.artifactPath(jobKey, 'progress'), { force: true }); } catch { /* ignore */ }
       store.writeArtifact(jobKey, 'live', { startedAt: new Date().toISOString(), suite, specs: specFiles, rows: live.scenariosFor(root, specFiles), runDir: prep ? prep.runDir : null });
@@ -541,9 +554,9 @@ function createPipeline({ store, emit = () => {}, claudeBin = 'claude', spawn, e
       const watch = setInterval(() => {
         try { const m = fs.statSync(store.artifactPath(jobKey, 'progress')).mtimeMs; if (m !== lastMtime) { lastMtime = m; emit({ type: 'live', key: jobKey }); } } catch { /* no progress yet */ }
       }, 700);
-      log(jobKey, 'run', `▶ Claude is running test/${suite}${onlySpecs ? ` — only ${onlySpecs.length} spec file(s) that failed` : ''} (${runMode === 'efficient' ? 'efficient: run card, one browser' : 'parallel: full skill'}, autonomous)`);
+      log(jobKey, 'run', `▶ Claude is running test/${suite}${onlySpecs ? ` — only ${onlySpecs.length} spec file(s) that failed` : ''} (${runMode === 'efficient' ? 'efficient: one session per test case' : runMode === 'single' ? 'single session per spec' : 'parallel: full skill'}, autonomous)`);
       if (prep) log(jobKey, 'run', `▶ prepared by the hub: ${prep.runDir} · session ${prep.session} · drivers ${prep.drivers.join(', ')}`);
-      const runDone = prep ? runEfficient(jobKey, { prep, specFiles, settings, progressRel }) : claudeStage(jobKey, 'run', {
+      const runDone = prep ? runEfficient(jobKey, { prep, specFiles, settings, progressRel, single: runMode === 'single' }) : claudeStage(jobKey, 'run', {
         prompt: prompts.runPrompt({ suite, pluginRoot: PLUGIN_ROOT, mode: 'parallel', target: settings.targetUrl, environment: settings.environment, specs: onlySpecs, progressFile: progressRel }),
         allowedTools: prompts.RUN_ALLOWED_TOOLS,
         disallowedTools: prompts.RUN_DISALLOWED_TOOLS,
@@ -585,6 +598,16 @@ const realBrowser = {
     const b = pwBin(root);
     const r = await runCmd(root, b.cmd, [...b.pre, `-s=${session}`, 'open', 'about:blank'], 120000);
     if (r.code !== 0) throw new Error(`the browser could not be opened: ${String(r.out).trim().slice(0, 200)}`);
+  },
+  // Storage can only be cleared for the page that is open, so: open the target, clear
+  // cookies and storage, then reload it clean.
+  async reset(root, session, url) {
+    const b = pwBin(root);
+    const cli = (...a) => runCmd(root, b.cmd, [...b.pre, `-s=${session}`, ...a], 90000);
+    if (url) { const r = await cli('goto', url); if (r.code !== 0) throw new Error(`could not open ${url}: ${String(r.out).trim().slice(0, 160)}`); }
+    await cli('cookie-clear');
+    await cli('localstorage-clear');
+    if (url) await cli('reload');
   },
   async close(root, session) {
     const b = pwBin(root);
@@ -723,4 +746,4 @@ function listSuites(root) {
     }).filter((s) => s.specs.length);
 }
 
-module.exports = { createPipeline, listRuns, listSuites, integrationEntries, normalizeCases, normalizeGaps, structuredFrom, PLUGIN_ROOT, STAGES };
+module.exports = { createPipeline, listRuns, listSuites, integrationEntries, normalizeCases, normalizeGaps, structuredFrom, realBrowser, PLUGIN_ROOT, STAGES };

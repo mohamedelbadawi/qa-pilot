@@ -43,7 +43,7 @@ const DEFAULT_SETTINGS = {
   maxBudgetUsd: 2,          // per background run (--max-budget-usd)
   targetUrl: '',            // default Target: for generated specs
   environment: '',          // default env: for generated specs
-  runMode: 'efficient',     // 'efficient' = hub-prepared run card, one browser; 'parallel' = full skill, one browser per spec
+  runMode: 'single',        // 'single' = one session per spec (measured cheapest, fastest, most accurate); 'efficient' = one session per test case; 'parallel' = full skill
 };
 
 function normalizeKey(key) {
@@ -119,7 +119,7 @@ function createStore(projectRoot) {
       }
       if (typeof patch.targetUrl === 'string') next.targetUrl = patch.targetUrl.trim();
       if (typeof patch.environment === 'string') next.environment = patch.environment.trim();
-      if (['efficient', 'parallel', 'sequential'].includes(patch.runMode)) next.runMode = patch.runMode === 'sequential' ? 'efficient' : patch.runMode;
+      if (['efficient', 'single', 'parallel', 'sequential'].includes(patch.runMode)) next.runMode = patch.runMode === 'sequential' ? 'single' : patch.runMode;
       writeJsonAtomic(path.join(hubDir, 'settings.json'), next);
       return next;
     },
