@@ -108,7 +108,7 @@ function fakeSpawn(projectDir, seen) {
       const out = (ev) => child.stdout.write(`${JSON.stringify(ev)}\n`);
       out({ type: 'system', subtype: 'init', model: 'fake' });
       if (/HANG/.test(prompt) || /Reply with the single word OK/.test(prompt) && seen.hang) return; // never finishes
-      let result = { type: 'result', subtype: 'success', is_error: false, result: 'done', total_cost_usd: 0.012 };
+      let result = { type: 'result', subtype: 'success', is_error: false, result: 'done', total_cost_usd: 0.012, usage: { input_tokens: 50, output_tokens: 10 } };
       if (/reviewing ONE Jira user story/.test(prompt)) result.structured_output = GAPS_OUT;
       else if (/designing test cases/.test(prompt)) result.structured_output = CASES_OUT;
       else if (/Independently review this story/.test(prompt)) result.structured_output = UAT_OUT;
@@ -256,7 +256,7 @@ function req(base, method, p, { body, token, host } = {}) {
     const s2 = await story();
     assert.strictEqual(s2.gaps.gaps.length, 2);
     assert.strictEqual(s2.stages.answers.status, 'waiting');
-    assert.ok(s2.stages.gaps.costUsd > 0);
+    assert.equal(s2.stages.gaps.usage.input, 50);
     const call = seen.find((c) => c.args.includes('--json-schema'));
     assert.strictEqual(call.args[call.args.indexOf('--tools') + 1], '', 'pure-reasoning stage has no tools');
     assert.ok(!JSON.stringify(call.args).includes(SENTINEL), 'no credential in the prompt');

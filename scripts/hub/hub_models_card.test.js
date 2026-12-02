@@ -167,7 +167,7 @@ const fakePrepare = (root) => {
     assert.ok(argOf(seen[0], '--json-schema'), 'verdicts come back as structured output');
     const st = store.getStory(r.key).stages.run;
     assert.deepStrictEqual([st.sessions, st.toolCalls, st.usage.cacheRead], [3, 3, 15000], 'totals over all sessions');
-    assert.ok(Math.abs(st.costUsd - 0.03) < 1e-9);
+    assert.equal(st.usage.output, 600);
     const sum = JSON.parse(fs.readFileSync(path.join(dir, 'executions', 'execu_x', 'run-summary.json'), 'utf8'));
     assert.deepStrictEqual([sum.summary.total, sum.summary.passed, sum.summary.failed, sum.summary.notRun], [3, 2, 1, 0]);
     assert.deepStrictEqual(sum.defects.map((d) => [d.title, d.scenario]), [['Fonts blocked on every page', 'site-wide'], ['Bug in 2', '2. adds to cart']]);
@@ -241,7 +241,7 @@ const fakePrepare = (root) => {
   });
 
   await test('run comparisons match scope, mode, and the default environment target', async () => {
-    const dir = project();
+    const dir = project({ uiCheck: true });
     fs.mkdirSync(path.join(dir, 'config'), { recursive: true });
     fs.mkdirSync(path.join(dir, 'environments'), { recursive: true });
     fs.writeFileSync(path.join(dir, 'config', 'project.json'), JSON.stringify({ defaultEnvironment: 'qc' }));
@@ -253,7 +253,17 @@ const fakePrepare = (root) => {
     await until(() => store.getStory(r.key).stages.run.status === 'done');
     const runs = listRuns(dir);
     const compare = () => comparableRuns(dir, runs, 'S1', store.settings());
-    assert.strictEqual(compare().single.costUsd, 0.01);
+    assert.deepStrictEqual(compare().single.usage, { input: 10, cacheWrite: 1000, cacheRead: 5000, output: 200, turns: 3 });
+    assert.equal(runs[0].previousUsage, null);
+    const root = path.join(dir, 'executions');
+    fs.renameSync(path.join(root, 'execu_x'), path.join(root, 'execu_first'));
+    const second = p.runSuite('S1', { mode: 'efficient' });
+    await until(() => store.getStory(second.key).stages.run.status === 'done');
+    const latest = listRuns(dir).find((run) => run.id === 'execu_x');
+    assert.equal(latest.previousUsage.id, 'execu_first');
+    assert.equal(latest.previousUsage.usage.output, 200);
+    assert(latest.hub.usage.output > latest.previousUsage.usage.output);
+    assert.equal(latest.hub.costUsd, undefined);
     assert(Number.isFinite(compare().single.durationMs));
     assert.strictEqual(compare().efficient, undefined);
     fs.writeFileSync(envFile, JSON.stringify({ portalUrl: 'https://other.example.com' }));
