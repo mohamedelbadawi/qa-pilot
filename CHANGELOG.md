@@ -2,6 +2,10 @@
 
 All notable changes to AgenTeX are documented here.
 
+## [0.36.4] — 2026-12-02
+### Changed
+- Hub bug drafts now use Jira dropdowns for link type and project-assignable users, default to Unassigned when no user matches, and show a Frontend, Backend, or Unknown recommendation badge. The dry run verifies selected account IDs before filing.
+
 ## [0.36.3] — 2026-12-02
 ### Fixed
 - Hub: refreshes status when the event stream reconnects, polls while it is unavailable, and shows stage status while forms retain focus.

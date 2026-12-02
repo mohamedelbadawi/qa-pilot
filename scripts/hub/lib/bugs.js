@@ -186,7 +186,7 @@ function createBugs({ store, emit = () => {}, claudeBin, spawn, env, fetch, find
           return {
             n: i + 1, include: true, ...b,
             attachments: (b.attachments || []).filter((a) => allowed.get(String(b.defectId)).has(a)),
-            parentStoryId: v.parentGuess || '', assignedTo: recommendation.assignee || v.defaults.assignedTo, linkType: v.defaults.linkType,
+            parentStoryId: v.parentGuess || '', assignedTo: recommendation.assignee || v.defaults.assignedTo, unassigned: !(recommendation.assignee || v.defaults.assignedTo), linkType: v.defaults.linkType,
             scenario: source.scenario || null, testCaseId: source.testCaseKey || '', recommendation,
           };
         });
@@ -202,11 +202,12 @@ function createBugs({ store, emit = () => {}, claudeBin, spawn, env, fetch, find
       const d = (st.drafts || []).find((x) => x.n === Number(n));
       if (!d) throw err(404, `no draft ${n}`);
       const s = (x, max = 2000) => String(x == null ? '' : x).trim().slice(0, max);
-      for (const k of ['title', 'summary', 'expected', 'actual', 'severity', 'priority', 'parentStoryId', 'assignedTo', 'linkType', 'testConfig', 'testCaseId']) {
+      for (const k of ['title', 'summary', 'expected', 'actual', 'severity', 'priority', 'parentStoryId', 'assignedTo', 'assigneeAccountId', 'linkType', 'testConfig', 'testCaseId']) {
         if (patch[k] !== undefined) d[k] = s(patch[k], k === 'title' ? 250 : 2000);
       }
       if (patch.parentStoryId !== undefined) d.parentStoryId = d.parentStoryId.toUpperCase();
       if (patch.testCaseId !== undefined) d.testCaseId = d.testCaseId.toUpperCase();
+      if (patch.assigneeAccountId !== undefined) { d.unassigned = !d.assigneeAccountId; d.assignedTo = ''; }
       if (Array.isArray(patch.steps)) d.steps = patch.steps.map((x) => s(x, 500)).filter(Boolean);
       if (patch.include !== undefined) d.include = !!patch.include;
       if (Array.isArray(patch.attachments)) d.attachments = d.attachments.filter((a) => patch.attachments.includes(a));
@@ -224,7 +225,8 @@ function createBugs({ store, emit = () => {}, claudeBin, spawn, env, fetch, find
       for (const d of picked) {
         const spec = {
           title: d.title, severity: d.severity, priority: d.priority, parentStoryId: d.parentStoryId,
-          assignedTo: d.assignedTo, summary: d.summary, steps: d.steps, expected: d.expected, actual: d.actual,
+          assignedTo: d.assignedTo, assigneeAccountId: d.assigneeAccountId || null, unassigned: d.unassigned === true,
+          summary: d.summary, steps: d.steps, expected: d.expected, actual: d.actual,
           // Absolute paths: create-bug.js opens attachments relative to the process folder,
           // and the hub's process does not run inside the project.
           testConfig: d.testConfig, timestamp: new Date().toLocaleString(), attachments: d.attachments.map((a) => path.join(root, a)),

@@ -207,9 +207,16 @@ async function runJiraBug(adapter, spec, args, cwd) {
   }
 
   // 4) assignee email -> accountId (O5) — carried into the plan, never invented.
-  const assignee = String(spec.assignedTo || '').trim();
+  const assignee = spec.unassigned === true || spec.assigneeAccountId ? '' : String(spec.assignedTo || '').trim();
   let accountId = null;
-  if (assignee) {
+  if (spec.assigneeAccountId && spec.unassigned !== true) {
+    try {
+      const users = await adapter.listAssignableUsers(String(spec.assigneeAccountId));
+      const user = users.find((u) => u.accountId === spec.assigneeAccountId);
+      if (user) accountId = user.accountId;
+      else blocked.push({ reason: 'assignee-not-assignable', message: 'the selected user is no longer assignable in this Jira project' });
+    } catch (e) { blocked.push({ reason: 'assignee-resolution-failed', message: `the selected assignee could not be checked: ${e.message}` }); }
+  } else if (assignee) {
     try {
       const users = await adapter.findUser(assignee);
       const exact = users.filter((u) => String(u.emailAddress || '').toLowerCase() === assignee.toLowerCase());
@@ -603,7 +610,8 @@ async function run(argv, { cwd = process.cwd(), fetch } = {}) {
     catch (e) { return { code: 2, out: { ok: false, mode, error: { message: `could not read spec: ${e.message}` } } }; }
 
     // Required fields are never inferred — missing means BLOCKED, before any read.
-    const missing = REQUIRED.filter((k) => spec[k] === undefined || spec[k] === null || spec[k] === '');
+    const required = spec.unassigned === true || spec.assigneeAccountId ? REQUIRED.filter((k) => k !== 'assignedTo') : REQUIRED;
+    const missing = required.filter((k) => spec[k] === undefined || spec[k] === null || spec[k] === '');
     if (!missing.includes('steps') && (!Array.isArray(spec.steps) || spec.steps.length === 0)) missing.push('steps');
     if (missing.length) {
       return {
