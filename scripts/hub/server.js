@@ -193,6 +193,7 @@ function createHub({ projectRoot = null, port = 7380, token = crypto.randomBytes
 
   function storyView(c, key) {
     const st = c.store.getStory(key);
+    st.stages.spec.fileExists = fs.existsSync(path.join(c.root, 'test', key, key + '.md'));
     const art = (n) => c.store.readArtifact(key, n);
     const logs = {};
     for (const s of STAGES) logs[s] = c.store.readLog(key, s).split('\n').filter(Boolean).slice(-300);

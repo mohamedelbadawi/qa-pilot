@@ -2,6 +2,11 @@
 
 All notable changes to AgenTeX are documented here.
 
+## [0.38.1] — 2026-12-02
+### Fixed
+- Existing specs can be replaced after a stage reset or generation error, with explicit confirmation before replacing manual edits.
+- Completed runs show their recorded duration instead of an advancing elapsed timer.
+
 ## [0.38.0] — 2026-12-02
 ### Changed
 - The Hub displays token usage across runs. Open a run to see its breakdown and the difference from the previous completed run of the same cases. Dollar amounts have been removed from Hub screens and activity.
