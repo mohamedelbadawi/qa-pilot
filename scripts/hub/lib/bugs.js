@@ -64,6 +64,19 @@ function createBugs({ store, emit = () => {}, claudeBin, spawn, env, fetch, find
   };
   const stateFile = (runId) => path.join(store.hubDir, 'runs', runId, 'bugs.json');
   const running = new Map();
+  // A draft cannot survive a hub restart: anything still marked "drafting" when the hub starts
+  // was interrupted. Without this the run page kept the Draft button disabled for good.
+  (function recoverInterrupted() {
+    let ids = [];
+    try { ids = fs.readdirSync(path.join(store.hubDir, 'runs')); } catch { return; }
+    for (const id of ids) {
+      const f = path.join(store.hubDir, 'runs', id, 'bugs.json');
+      const st = readJson(f, null);
+      if (!st || st.status !== 'drafting') continue;
+      const stamp = new Date().toISOString().slice(11, 19);
+      writeJson(f, { ...st, status: 'failed', error: 'interrupted: the hub was restarted while drafting — draft again', log: [...(st.log || []), `${stamp} ✖ interrupted: the hub was restarted while drafting`].slice(-200) });
+    }
+  }());
   const log = (runId, line) => {
     const text = `${new Date().toISOString().slice(11, 19)} ${line}`;
     const st = readJson(stateFile(runId), {});
@@ -129,8 +142,9 @@ function createBugs({ store, emit = () => {}, claudeBin, spawn, env, fetch, find
         scenarios: live.buildLive({ L: { rows: runRows(summary) }, summary, filed: filedByDefect(runId), finished: true, runDir: `executions/${runId}`, shots: live.screenshotsIn(root, `executions/${runId}`) }),
         parentGuess: guessParent(runId, summary),
         defaults: { assignedTo: (cfg.jira && cfg.jira.assignee) || '', linkType: (cfg.jira && cfg.jira.bugLinkType) || '' },
-        running: running.has(runId),
         ...st,
+        running: running.has(runId),
+        ...(st.status === 'failed' && st.error ? (() => { const f = require('./friendly.js').friendly(st.error); return { errorPlain: f.message, ...(f.fix ? { errorFix: f.fix } : {}) }; })() : {}),
       };
     },
 

@@ -252,6 +252,24 @@ function req(base, method, p, { body, token } = {}) {
     assert.deepStrictEqual(after.scenarios.rows[0].bugs[0].filed, { key: 'PROJ-88', url: after.scenarios.rows[0].bugs[0].filed.url }, 'the filed bug key shows under its test case');
   });
 
+  await test('a draft interrupted by a hub restart is marked failed, so the Draft button works again', async () => {
+    const f = path.join(root(), '.agentex', 'hub', 'runs', RUN, 'bugs.json');
+    const before = JSON.parse(fs.readFileSync(f, 'utf8'));
+    fs.writeFileSync(f, JSON.stringify({ ...before, status: 'drafting' }));
+    const h2 = createHub({ port: 0, spawn: fakeSpawn([]), fetch: jira, home: tmp('qa-pilot-fakehome2-') });
+    const b2 = new URL(await h2.listen()).origin;
+    const v = (await req(b2, 'GET', `/api/p/${PID}/runs/${RUN}`, { token: h2.token })).json;
+    assert.deepStrictEqual([v.status, v.running], ['failed', false]);
+    assert.match(v.error, /interrupted/);
+    await h2.close();
+    fs.writeFileSync(f, JSON.stringify(before));
+  });
+
+  await test('a usage-limit stop reads as plain language with the reset time', async () => {
+    const { friendly } = require('./lib/friendly.js');
+    assert.strictEqual(friendly("You've hit your session limit · resets 5:10am (Africa/Cairo)").message, 'Your Claude usage limit was reached — it resets 5:10am (Africa/Cairo). Run the step again after that.');
+  });
+
   await test('editing a draft invalidates the approved plan', async () => {
     await req(base, 'PUT', P(`/runs/${RUN}/bugs/1`), { token: T, body: { title: 'Edited title' } });
     const v = (await req(base, 'GET', P(`/runs/${RUN}`), { token: T })).json;

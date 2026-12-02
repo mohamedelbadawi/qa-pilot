@@ -790,9 +790,9 @@ function renderRun() {
     <div class="card" style="margin:16px 0"><div class="row spread"><h2>Test cases</h2>${countsBar(s.summary)}</div>
       ${cases.length ? scenarioTable(v.scenarios, { filing: true }) : '<p class="muted">No scenario data.</p>'}</div>
     <div class="stage-body"><div>
-      <div class="card"><div class="row spread"><h2>File defects on Jira</h2>${v.defects.length ? `<button class="btn ${drafts.length ? '' : 'primary'}" id="draftBtn" ${v.running || v.status === 'drafting' ? 'disabled' : ''}>${drafts.length ? 'Draft again' : `Draft ${plural(v.defects.length, 'bug report')}`}</button>` : ''}</div>
+      <div class="card"><div class="row spread"><h2>File defects on Jira</h2>${v.defects.length ? `<button class="btn ${drafts.length ? '' : 'primary'}" id="draftBtn" ${v.running ? 'disabled' : ''}>${v.running ? 'Drafting…' : drafts.length || v.status === 'failed' ? 'Draft again' : `Draft ${plural(v.defects.length, 'bug report')}`}</button>` : ''}</div>
         ${!v.defects.length ? '<p class="muted">This run found no defects.</p>' : !drafts.length ? `<p class="muted">${plural(v.defects.length, 'defect')} found. Claude drafts a Jira bug for each from the run's report and screenshots (no tools, nothing written). You review them before anything is filed.</p><ul>${v.defects.map((d) => `<li><span class="pill ${/high|critical/i.test(d.severity) ? 'failed' : /medium/i.test(d.severity) ? 'warn' : ''}">${esc(d.severity)}</span> ${esc(d.title)}</li>`).join('')}</ul>` : ''}
-        ${v.status === 'failed' ? `<div class="banner bad">${esc(v.error)}</div>` : ''}
+        ${v.status === 'failed' && !v.running ? `<div class="banner bad"><b>Drafting stopped.</b> ${esc(v.errorPlain || v.error)}${v.errorFix ? ` <a href="${esc(v.errorFix.href)}">${esc(v.errorFix.label)} →</a>` : ''}</div>` : ''}
         ${drafts.map((d) => bugCard(d, v)).join('')}
         ${drafts.length ? `<div class="row" style="margin-top:10px"><button class="btn primary" id="bugValBtn">Validate ${plural(drafts.filter((d) => d.include).length, 'bug')} (dry run)</button></div>` : ''}
         ${plan ? bugPlan(plan, v) : ''}
