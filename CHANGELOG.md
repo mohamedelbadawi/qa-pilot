@@ -2,6 +2,10 @@
 
 All notable changes to AgenTeX are documented here.
 
+## [0.36.5] — 2026-12-02
+### Fixed
+- Jira Bug filing now refreshes stale field metadata when a cached priority check fails, so an available priority no longer blocks the dry run. Current Jira create metadata remains authoritative.
+
 ## [0.36.4] — 2026-12-02
 ### Changed
 - Hub bug drafts now use Jira dropdowns for link type and project-assignable users, default to Unassigned when no user matches, and show a Frontend, Backend, or Unknown recommendation badge. The dry run verifies selected account IDs before filing.
