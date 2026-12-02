@@ -356,6 +356,13 @@ function req(base, method, p, { body, token, host } = {}) {
     assert.deepStrictEqual(c.json.ledger.map((w) => w.caseIndex), [0, 0, 1, 1]);
     assert.strictEqual((await story()).stages.create.created, 2);
     const sp = await req(base, 'POST', `${K}/spec`, { token: T, body: { target: 'https://shop.example.com/p/1' } });
+    assert.equal((await req(base, 'GET', K, { token: T })).json.stages.spec.fileExists, true);
+    const conflict = await req(base, 'POST', `${K}/spec`, { token: T, body: {} });
+    assert.equal(conflict.status, 409);
+    assert.equal((await req(base, 'GET', K, { token: T })).json.stages.spec.fileExists, true);
+    const replacement = await req(base, 'POST', `${K}/spec`, { token: T, body: { force: true, target: 'https://shop.example.com/p/1' } });
+    assert.equal(replacement.status, 200);
+
     assert.strictEqual(sp.status, 200, sp.text);
     const md = fs.readFileSync(path.join(dir, 'test', 'PROJ-9', 'PROJ-9.md'), 'utf8');
     assert.match(md, /\[PROJ-71\]/);

@@ -181,7 +181,7 @@ function buildLive({ L, progress, summary, filed = [], finished = false, runDir 
   const counts = { total: rows.length };
   for (const st of STATUSES) counts[st] = rows.filter((r) => r.status === st).length;
   counts.done = rows.filter((r) => FINAL.has(r.status)).length;
-  return { rows, orphanBugs: orphan, counts, startedAt: L.startedAt || null, finished };
+  return { rows, orphanBugs: orphan, counts, startedAt: L.startedAt || null, durationMs: summary?.run?.durationMs ?? null, finished };
 }
 
 // For a run folder: which Jira test-case key belongs to the scenario a defect came from.
