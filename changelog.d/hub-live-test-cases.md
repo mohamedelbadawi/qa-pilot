@@ -1,5 +1,0 @@
-### Added
-
-- Hub: **live test cases**. The scenarios of a run are listed (waiting) the moment it starts, each is marked running and then passed / failed / blocked / warning as the run reports it, with a one-line note, duration, Jira key and screenshots; a progress bar counts them. New `scripts/hub/progress.js` is how a running test reports a scenario — it writes only its own progress file and refuses any other path. The run's final `run-summary.json` is authoritative once it exists; scenarios the run never reached show as "Not run".
-- Hub: **bugs under their test case**. Defects appear under the scenario that found them (by number or name), on the Execute step and on the run page, with the filed Jira key once filed.
-- `create-bug.js` (Jira): optional `testCaseId` — the test case issue is read first (an unreadable one blocks, never links blind), shown in the plan as a `link-test-case` step, and linked with a second issue link next to the story link. The hub fills it from the scenario's Jira key by default.

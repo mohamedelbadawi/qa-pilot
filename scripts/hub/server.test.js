@@ -87,6 +87,9 @@ const CASES_OUT = { uncovered: ['G2: unanswered'], cases: [
   { title: 'Shopper || Reviews || user exceeds the max length', kind: 'gap', priority: 'Medium', covers: ['G1'], steps: [
     { type: 'validate', text: 'Type 1001 characters and submit', expected: 'Rejected with a length message' }] },
 ] };
+const UAT_OUT = { journeys: [{ title: 'Shopper accepts a submitted review', persona: 'Shopper', outcome: 'The review is accepted', covers: ['AC1'], coveredBy: [], steps: [
+  { type: 'action', text: 'Submit a review', expected: '' }, { type: 'validate', text: 'Check confirmation', expected: 'Thank-you shown' },
+] }] };
 function fakeSpawn(projectDir, seen) {
   return (bin, args, opts) => {
     seen.push({ bin, args, env: opts.env });
@@ -101,6 +104,7 @@ function fakeSpawn(projectDir, seen) {
       let result = { type: 'result', subtype: 'success', is_error: false, result: 'done', total_cost_usd: 0.012 };
       if (/reviewing ONE Jira user story/.test(prompt)) result.structured_output = GAPS_OUT;
       else if (/designing test cases/.test(prompt)) result.structured_output = CASES_OUT;
+      else if (/Independently review this story/.test(prompt)) result.structured_output = UAT_OUT;
       else if (/Run the QA Pilot test suite/.test(prompt)) {
         const runDir = path.join(projectDir, 'executions', 'execu_2026-12-01_10-00-00');
         fs.mkdirSync(runDir, { recursive: true });
@@ -168,6 +172,8 @@ function req(base, method, p, { body, token, host } = {}) {
     assert.strictEqual((await req(base, 'GET', P('/overview'), { token: 'wrong' })).status, 403);
     assert.strictEqual((await req(base, 'GET', P('/overview'), { token: T, host: 'evil.example:80' })).status, 403);
     assert.strictEqual((await req(base, 'GET', P('/overview'), { token: T })).status, 200);
+    assert.strictEqual((await req(base, 'GET', `${P('/overview')}?t=${T}`)).status, 403);
+    assert.strictEqual((await req(base, 'POST', `${P('/stories')}?t=${T}`, { body: { key: 'PROJ-9' } })).status, 403);
   });
 
   await test('setup reports presence of Jira credentials, never their values', async () => {
@@ -180,11 +186,30 @@ function req(base, method, p, { body, token, host } = {}) {
 
   await test('files: only executions/ and test/; .env and traversal refused', async () => {
     fs.mkdirSync(path.join(dir, 'test', 's1'), { recursive: true });
-    fs.writeFileSync(path.join(dir, 'test', 's1', 'a.md'), '# Spec');
+    fs.writeFileSync(path.join(dir, 'test', 's1', 'a.md'), '# Spec\n\n## Scenarios\n1. **First path**\n2. **Second path**\n');
     assert.strictEqual((await req(base, 'GET', `/files?pid=${PID}&p=test/s1/a.md&t=${T}`)).status, 200);
     assert.strictEqual((await req(base, 'GET', `/files?pid=${PID}&p=.env&t=${T}`)).status, 403);
     assert.strictEqual((await req(base, 'GET', `/files?pid=${PID}&p=test/../.env&t=${T}`)).status, 403);
     assert.strictEqual((await req(base, 'GET', `/files?pid=${PID}&p=config/project.json&t=${T}`)).status, 403);
+    fs.symlinkSync(path.join(dir, '.env'), path.join(dir, 'test', 's1', 'escape.md'));
+    assert.strictEqual((await req(base, 'GET', `/files?pid=${PID}&p=test/s1/escape.md&t=${T}`)).status, 403);
+    fs.writeFileSync(path.join(dir, 'test', 's1', 'report.html'), '<html><script>1</script></html>');
+    const report = await req(base, 'GET', `/files?pid=${PID}&p=test/s1/report.html&t=${T}`);
+    assert.strictEqual(report.status, 200);
+    assert.strictEqual(report.headers['content-security-policy'], 'sandbox allow-scripts');
+  });
+
+  await test('saved suites select scenario IDs and scoped test data accepts secret references', async () => {
+    const first = 'test/s1/a.md#1';
+    const save = await req(base, 'PUT', P('/suites/smoke'), { token: T, body: { cases: [first] } });
+    assert.strictEqual(save.status, 200, save.text);
+    const overview = (await req(base, 'GET', P('/overview'), { token: T })).json;
+    assert.deepStrictEqual(overview.savedSuites.smoke, [first]);
+    assert.strictEqual((await req(base, 'PUT', P('/suites/smoke'), { token: T, body: { cases: ['test/s1/a.md#99'] } })).status, 400);
+    const data = await req(base, 'PUT', P('/test-data'), { token: T, body: { scope: 'project', fixture: { name: 'buyer', values: { password: { envSecret: 'BUYER_PASSWORD' } } } } });
+    assert.strictEqual(data.status, 200, data.text);
+    assert.strictEqual((await req(base, 'GET', P('/test-data'), { token: T })).json.project[0].name, 'buyer');
+    assert.strictEqual((await req(base, 'PUT', P('/test-data'), { token: T, body: { scope: 'project', fixture: { name: 'unsafe', values: { password: SENTINEL } } } })).status, 400);
   });
 
   await test('Jira search returns stories and marks tracked ones', async () => {
@@ -231,6 +256,16 @@ function req(base, method, p, { body, token, host } = {}) {
     assert.deepStrictEqual(s.cases.cases[0].steps[0], { type: 'action', text: 'Open a product' }, 'action steps lose the empty expected');
     const prompt = seen.find((c) => /designing test cases/.test(c.args[1])).args[1];
     assert.match(prompt, /"answer": "1000"/);
+  });
+
+  await test('UAT reviews journeys independently and can add a missing case before Jira creation', async () => {
+    assert.strictEqual((await req(base, 'POST', `${K}/uat`, { token: T })).status, 202);
+    await until(async () => (await story()).uat?.status === 'done');
+    const s = await story();
+    assert.strictEqual(s.uat.journeys.length, 1);
+    assert.strictEqual(s.cases.cases.length, 2, 'review does not change the draft by itself');
+    assert.strictEqual((await req(base, 'POST', `${K}/uat/add`, { token: T, body: { id: 1 } })).status, 200);
+    assert.strictEqual((await story()).cases.cases.length, 3);
   });
 
   await test('create is refused before a validated plan, without approval, or with a stale plan hash', async () => {

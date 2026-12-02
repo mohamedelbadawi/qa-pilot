@@ -9,6 +9,7 @@ const { EventEmitter } = require('node:events');
 const { PassThrough } = require('node:stream');
 const { createStore, PHASES } = require('./lib/store.js');
 const { createPipeline } = require('./lib/stages.js');
+const savedSuites = require('./lib/suites.js');
 const prompts = require('./lib/prompts.js');
 
 let passed = 0; const failures = [];
@@ -185,6 +186,53 @@ const fakePrepare = (root) => {
     await until(() => store.getStory(r.key).stages.run.status === 'done');
     assert.strictEqual(seen.length, 1);
     assert.match(argOf(seen[0], '-p'), /Test cases 1–2 of 2 — a stateful chain/);
+  });
+
+  await test('named smoke suite runs only its selected scenario', async () => {
+    const dir = project();
+    fs.writeFileSync(path.join(dir, 'test', 'S1', 'a.md'), '# Spec\n\n## Scenarios\n1. **first**\n   - x\n2. **second**\n   - y\n');
+    savedSuites.save(dir, 'smoke', ['test/S1/a.md#2']);
+    const store = createStore(dir); const seen = [];
+    const p = createPipeline({ store, spawn: fakeSpawn(seen, verdicts()), prepare: fakePrepare, browser: fakeBrowser([]) });
+    const r = p.runSuite('smoke', { mode: 'efficient' });
+    await until(() => store.getStory(r.key).stages.run.status === 'done');
+    assert.strictEqual(seen.length, 1);
+    const summary = JSON.parse(fs.readFileSync(path.join(dir, 'executions', 'execu_x', 'run-summary.json'), 'utf8'));
+    assert.deepStrictEqual(summary.testCases.map((c) => c.name), ['2. second']);
+    assert.strictEqual(summary.summary.total, 1);
+  });
+
+  await test('exploratory charter writes a brief and a run summary without reading the full skill', async () => {
+    const dir = project(); const store = createStore(dir); const seen = [];
+    const output = { brief: 'The product page has a clear purchase path.', areas: ['Product page'], findings: [], nextTests: ['Try an expired coupon'], limitations: ['No payment was completed'] };
+    const p = createPipeline({ store, spawn: fakeSpawn(seen, output), prepare: fakePrepare, browser: fakeBrowser([]) });
+    const r = p.runCharter({ kind: 'exploratory', charter: 'Map the product page' });
+    await until(() => store.getStory(r.key).stages.run.status === 'done');
+    assert.strictEqual(seen.length, 1);
+    assert.match(argOf(seen[0], '-p'), /at most 12 meaningful browser actions/i);
+    assert.doesNotMatch(argOf(seen[0], '-p'), /test-execution\/SKILL\.md/);
+    assert.match(fs.readFileSync(path.join(dir, r.runDir, 'exploration.md'), 'utf8'), /Product page/);
+    const summary = JSON.parse(fs.readFileSync(path.join(dir, r.runDir, 'run-summary.json'), 'utf8'));
+    assert.strictEqual(summary.summary.total, 1);
+    assert.strictEqual(summary.summary.passed, 1);
+  });
+
+  await test('ad hoc follow-up focuses on failed cases and omits passed cases', async () => {
+    const dir = project(); const store = createStore(dir); const seen = [];
+    const source = path.join(dir, 'executions', 'execu_previous');
+    fs.mkdirSync(source, { recursive: true });
+    fs.writeFileSync(path.join(source, 'run-summary.json'), JSON.stringify({ testCases: [
+      { name: '1. passed path', status: 'passed' }, { name: '2. uncertain checkout', status: 'failed', steps: [{ note: 'server returned 500' }] },
+    ] }));
+    const output = { brief: 'Checkout failed again.', areas: ['Checkout'], findings: [{ title: 'Checkout fails', severity: 'High', steps: ['Open checkout'], expected: 'Order completes', actual: 'HTTP 500', evidence: [] }], nextTests: [], limitations: [] };
+    const p = createPipeline({ store, spawn: fakeSpawn(seen, output), prepare: fakePrepare, browser: fakeBrowser([]) });
+    const r = p.runCharter({ kind: 'ad-hoc', sourceRunId: 'execu_previous', charter: 'Probe checkout errors' });
+    await until(() => store.getStory(r.key).stages.run.status === 'done');
+    assert.strictEqual(JSON.parse(fs.readFileSync(path.join(dir, r.runDir, 'run-summary.json'), 'utf8')).summary.failed, 1);
+    assert.match(argOf(seen[0], '-p'), /uncertain checkout/);
+    assert.doesNotMatch(argOf(seen[0], '-p'), /passed path/);
+    const summary = JSON.parse(fs.readFileSync(path.join(dir, r.runDir, 'run-summary.json'), 'utf8'));
+    assert.strictEqual(summary.defects[0].title, 'Checkout fails');
   });
 
   await test('budget: the run stops between test cases when the total budget is spent; the rest are "not run"', async () => {

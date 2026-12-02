@@ -219,10 +219,12 @@ function req(base, method, p, { body, token } = {}) {
     fs.mkdirSync(path.join(rd, 'browser-sessions', 's', 'screenshots'), { recursive: true });
     fs.writeFileSync(path.join(rd, 'browser-sessions', 's', 'screenshots', 's5.png'), png());
     fs.mkdirSync(path.join(root(), 'test', 'PROJ-9'), { recursive: true });
+    fs.writeFileSync(path.join(root(), 'test', 'PROJ-9', 'other.png'), png());
+    fs.symlinkSync(path.join(root(), 'test', 'PROJ-9', 'other.png'), path.join(rd, 'browser-sessions', 's', 'screenshots', 'escape.png'));
     fs.writeFileSync(path.join(root(), 'test', 'PROJ-9', 'PROJ-9.md'), '# Spec\nJira: PROJ-9\n\n## Scenarios\n1. **user submits a valid review** [PROJ-70]\n2. **user exceeds the max length** [PROJ-71]\n');
     fs.writeFileSync(path.join(rd, 'run-summary.json'), JSON.stringify({ schemaVersion: 2, title: 'PROJ-9 run', summary: { passed: 1, failed: 1 },
       testCases: [{ name: '2. user exceeds the max length', status: 'failed', spec: 'test/PROJ-9/PROJ-9.md' }, { name: '1. user submits a valid review', status: 'passed', spec: 'test/PROJ-9/PROJ-9.md' }],
-      defects: [{ id: 1, title: 'Length not enforced', severity: 'Medium', scenario: '2. user exceeds the max length', evidence: ['browser-sessions/s/screenshots/s5.png', '../../.env'] }] }));
+      defects: [{ id: 1, title: 'Length not enforced', severity: 'Medium', scenario: '2. user exceeds the max length', evidence: ['browser-sessions/s/screenshots/s5.png', 'browser-sessions/s/screenshots/escape.png', '../../.env'] }] }));
     const v = await req(base, 'GET', P(`/runs/${RUN}`), { token: T });
     assert.strictEqual(v.json.parentGuess, 'PROJ-9', 'parent read from the spec\'s Jira: line');
     assert.strictEqual(v.json.defects[0].testCaseKey, 'PROJ-71', 'the defect knows its scenario\'s Jira test case');

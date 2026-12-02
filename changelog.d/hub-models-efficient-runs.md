@@ -1,6 +1,0 @@
-### Added
-
-- Hub: **a model and effort per step** (Setup → Model for each step), with recommended defaults — Opus 5.5 for gap review and design checks, Sonnet 5.5 for drafting test cases and running them, Haiku 5.5 for bug drafts and the connection test — and a "Reset to recommended" button. Exact model IDs are used (the alias "sonnet" resolved to the older Sonnet 5 on some installs). Each step logs and records the model it used.
-- Hub: **efficient runs** (the new default run mode). The hub runs the drivers check, tool preflight and run-folder setup itself and gives Claude a ~3 KB run card — the run's facts, exact commands, the per-scenario routine and the safety rules copied word for word from the test-execution skill — instead of the ~50 KB of skill documents. Claude gets only Bash/Read/Write/Edit/Grep/Glob, one command per call, snapshots go to a file and are searched instead of printed, and the full documents are read only when a rule says so (a failing command, a login, a secret field, api/db/ui-check steps). "Parallel" keeps the full-skill path.
-- `--exclude-dynamic-system-prompt-sections` on every hub Claude call, so the prompt cache is reused between sessions.
-- Each Claude step records its token usage (new input, cache write, cache read, output), tool-call count and duration, and logs a one-line total.

@@ -1,0 +1,10 @@
+'use strict';
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const html = fs.readFileSync(path.join(__dirname, 'ui', 'index.html'), 'utf8');
+const start = html.indexOf('<script>');
+const end = html.lastIndexOf('</script>');
+if (start < 0 || end <= start) throw new Error('hub script tag not found');
+new vm.Script(html.slice(start + '<script>'.length, end), { filename: 'hub-ui.js' });
+console.log('hub UI JavaScript parses');
