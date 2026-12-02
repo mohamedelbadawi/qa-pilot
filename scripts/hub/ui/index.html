@@ -340,6 +340,10 @@ async function refresh() {
       catch (e) { JIRA_CHOICES = { error: e.message }; }
     }
     if (view.name === 'run') RUN = await api(`/api/runs/${encodeURIComponent(view.runId)}`);
+    if (view.name === 'run' && RUN.drafts?.length && !JIRA_CHOICES) {
+      try { JIRA_CHOICES = await api('/api/jira/choices'); }
+      catch (e) { JIRA_CHOICES = { error: e.message }; }
+    }
     if (view.name === 'setup') SETUP = await api('/api/setup');
     if (view.name === 'data') DATA = await api('/api/test-data');
   } catch (e) {
@@ -1031,10 +1035,11 @@ function renderRun() {
       ${cases.length ? scenarioTable(v.scenarios, { filing: true }) : '<p class="muted">No scenario data.</p>'}</div>
     <div class="stage-body"><div>
       <div class="card"><div class="row spread"><h2>File defects on Jira</h2>${v.defects.length ? `<button class="btn ${drafts.length ? '' : 'primary'}" id="draftBtn" ${v.running ? 'disabled' : ''}>${v.running ? 'Drafting…' : drafts.length || v.status === 'failed' ? 'Draft again' : `Draft ${plural(v.defects.length, 'bug report')}`}</button>` : ''}</div>
+        ${drafts.length && (JIRA_CHOICES?.error || JIRA_CHOICES?.linkTypeError || JIRA_CHOICES?.assigneeError) ? `<div class="banner warn">Some Jira choices could not be loaded: ${esc(JIRA_CHOICES.error || JIRA_CHOICES.linkTypeError || JIRA_CHOICES.assigneeError)} <button class="btn small" id="bugChoicesRetry">Retry</button></div>` : ''}
         ${!v.defects.length ? '<p class="muted">This run found no defects.</p>' : !drafts.length ? `<p class="muted">${plural(v.defects.length, 'defect')} found. Claude drafts a Jira bug for each from the run's report and screenshots (no tools, nothing written). You review them before anything is filed.</p><ul>${v.defects.map((d) => `<li><span class="pill ${/high|critical/i.test(d.severity) ? 'failed' : /medium/i.test(d.severity) ? 'warn' : ''}">${esc(d.severity)}</span> ${esc(d.title)}</li>`).join('')}</ul>` : ''}
         ${v.status === 'failed' && !v.running ? `<div class="banner bad"><b>Drafting stopped.</b> ${esc(v.errorPlain || v.error)}${v.errorFix ? ` <a href="${esc(v.errorFix.href)}">${esc(v.errorFix.label)} →</a>` : ''}</div>` : ''}
         ${drafts.map((d) => bugCard(d, v)).join('')}
-        ${drafts.length ? `<div class="row" style="margin-top:10px"><button class="btn primary" id="bugValBtn">Validate ${plural(drafts.filter((d) => d.include).length, 'bug')} (dry run)</button></div>` : ''}
+        ${drafts.length ? `<div class="row" style="margin-top:10px"><button class="btn primary" id="bugValBtn" ${!JIRA_CHOICES || JIRA_CHOICES.error || JIRA_CHOICES.linkTypeError ? 'disabled' : ''}>Validate ${plural(drafts.filter((d) => d.include).length, 'bug')} (dry run)</button></div>` : ''}
         ${plan ? bugPlan(plan, v) : ''}
       </div></div>
       <div><b>Activity</b><div class="log" id="bugLog" style="margin-top:6px">${(v.log || []).length ? v.log.map((l) => `<div class="ln${/✖|⚠/.test(l) ? ' err' : /✔/.test(l) ? ' ok' : ''}">${esc(l)}</div>`).join('') : '<span class="muted">Nothing yet.</span>'}</div></div></div>`;
@@ -1042,14 +1047,17 @@ function renderRun() {
 }
 function bugCard(d, v) {
   const f = (k) => (bugDraft[d.n] && bugDraft[d.n][k] !== undefined ? bugDraft[d.n][k] : d[k]);
-  return `<details class="case" ${d.include ? 'open' : ''}><summary><input type="checkbox" data-inc="${d.n}" ${d.include ? 'checked' : ''} onclick="event.stopPropagation()"><span style="flex:1"><b>${esc(f('title'))}</b></span><span class="pill">${esc(f('priority'))}</span></summary>
-    <div class="body" style="padding-left:12px">${d.recommendation ? `<p class="muted">Suggested owner: <b>${esc(d.recommendation.layer)}</b> (${esc(d.recommendation.confidence)} confidence). ${esc(d.recommendation.reason)}${d.recommendation.assignee ? ` Assigned to ${esc(d.recommendation.assignee)} for review.` : ''}</p>` : ''}<form class="formgrid" data-bug="${d.n}">
+  const choices = JIRA_CHOICES && !JIRA_CHOICES.error ? JIRA_CHOICES : null;
+  const assigned = f('assigneeAccountId') || (choices && f('assignedTo') && choices.assignees.find((u) => u.emailAddress && u.emailAddress.toLowerCase() === String(f('assignedTo')).toLowerCase())?.accountId) || '';
+  const layer = d.recommendation?.layer || 'unknown';
+  return `<details class="case" ${d.include ? 'open' : ''}><summary><input type="checkbox" data-inc="${d.n}" ${d.include ? 'checked' : ''} onclick="event.stopPropagation()"><span style="flex:1"><b>${esc(f('title'))}</b></span><span class="pill ${layer === 'frontend' ? 'running' : layer === 'backend' ? 'warn' : ''}">${esc(layer === 'frontend' ? 'Frontend' : layer === 'backend' ? 'Backend' : 'Unknown')}</span><span class="pill">${esc(f('priority'))}</span></summary>
+    <div class="body" style="padding-left:12px">${d.recommendation ? `<p class="muted">${esc(d.recommendation.reason)} · ${esc(d.recommendation.confidence)} confidence.</p>` : ''}<form class="formgrid" data-bug="${d.n}">
       <label class="f" style="grid-column:1/-1">Title<input type="text" name="title" value="${esc(f('title'))}"></label>
       <label class="f">Story to link to<span>Jira key</span><input type="text" name="parentStoryId" value="${esc(f('parentStoryId'))}" placeholder="PROJ-123"></label>
       <label class="f">Priority<select name="priority">${['Highest', 'High', 'Medium', 'Low', 'Lowest'].map((p) => `<option ${f('priority') === p ? 'selected' : ''}>${p}</option>`).join('')}</select></label>
       <label class="f">Severity<span>your Jira's values, e.g. Major</span><input type="text" name="severity" list="sevList" value="${esc(f('severity'))}"><datalist id="sevList">${['Critical', 'Major', 'High', 'Medium', 'Minor', 'Low'].map((x) => `<option value="${x}">`).join('')}</datalist></label>
-      <label class="f">Assignee email<input type="text" name="assignedTo" value="${esc(f('assignedTo'))}"></label>
-      <label class="f">Link type<span>e.g. Relates</span><input type="text" name="linkType" value="${esc(f('linkType'))}"></label>
+      <label class="f">Assignee<span>Users assignable in this project</span><select name="assigneeAccountId" ${choices ? '' : 'disabled'}><option value="" ${!assigned ? 'selected' : ''}>Unassigned</option>${choices ? choices.assignees.map((u) => `<option value="${esc(u.accountId)}" ${assigned === u.accountId ? 'selected' : ''}>${esc(u.displayName)} · ${esc(u.emailAddress || u.accountId.slice(-6))}</option>`).join('') : ''}</select></label>
+      <label class="f">Link type<select name="linkType" ${choices && !choices.linkTypeError ? '' : 'disabled'}><option value="">— choose —</option>${choices ? choices.linkTypes.map((x) => `<option value="${esc(x.name)}" ${f('linkType') === x.name ? 'selected' : ''}>${esc(x.name)}</option>`).join('') : ''}</select></label>
       <label class="f">Test case to link<span>${d.scenario ? `found by "${esc(d.scenario)}"` : 'optional Jira key'}</span><input type="text" name="testCaseId" value="${esc(f('testCaseId'))}" placeholder="PROJ-71"></label>
       <label class="f" style="grid-column:1/-1">Summary<textarea name="summary">${esc(f('summary'))}</textarea></label>
       <label class="f" style="grid-column:1/-1">Steps to reproduce<span>one per line</span><textarea name="steps" rows="4">${esc((Array.isArray(f('steps')) ? f('steps') : String(f('steps')).split('\n')).join('\n'))}</textarea></label>
@@ -1081,11 +1089,24 @@ function wireRun(v) {
   document.querySelectorAll('[data-inc]').forEach((c) => { c.onchange = () => act(() => api(`/api/runs/${encodeURIComponent(v.runId)}/bugs/${c.dataset.inc}`, { method: 'PUT', body: { include: c.checked } })); });
   document.querySelectorAll('form[data-bug]').forEach((f) => {
     const n = f.dataset.bug;
-    f.oninput = () => { const o = Object.fromEntries(new FormData(f).entries()); o.steps = o.steps.split('\n'); bugDraft[n] = o; };
+    f.oninput = f.onchange = () => { const o = Object.fromEntries(new FormData(f).entries()); o.steps = o.steps.split('\n'); bugDraft[n] = o; };
     f.onsubmit = async (e) => { e.preventDefault(); const o = Object.fromEntries(new FormData(f).entries()); o.steps = o.steps.split('\n'); const r = await act(() => api(`/api/runs/${encodeURIComponent(v.runId)}/bugs/${n}`, { method: 'PUT', body: o }), 'Saved'); if (r) delete bugDraft[n]; };
   });
   const vb = document.getElementById('bugValBtn');
-  if (vb) vb.onclick = () => { if (Object.keys(bugDraft).length) { toast('Save your changes first', true); return; } act(() => api(`/api/runs/${encodeURIComponent(v.runId)}/bugs/validate`, { method: 'POST' })); };
+  if (vb) vb.onclick = async () => {
+    if (Object.keys(bugDraft).length) { toast('Save your changes first', true); return; }
+    const picked = new Set(v.drafts.filter((d) => d.include).map((d) => d.n));
+    const forms = [...document.querySelectorAll('form[data-bug]')].filter((form) => picked.has(Number(form.dataset.bug)));
+    if (forms.some((form) => !form.elements.linkType.value)) { toast('Choose a link type for each selected bug', true); return; }
+    try {
+      for (const form of forms) {
+        await api(`/api/runs/${encodeURIComponent(v.runId)}/bugs/${form.dataset.bug}`, { method: 'PUT', body: { assigneeAccountId: form.elements.assigneeAccountId.value, linkType: form.elements.linkType.value } });
+      }
+      await act(() => api(`/api/runs/${encodeURIComponent(v.runId)}/bugs/validate`, { method: 'POST' }));
+    } catch (e) { toast(e.message, true); }
+  };
+  const retry = document.getElementById('bugChoicesRetry');
+  if (retry) retry.onclick = () => { JIRA_CHOICES = null; refresh(); };
   const fb = document.getElementById('bugFileBtn');
   if (fb) fb.onclick = () => { if (confirm(`File ${v.plan.bugs.length} bugs on Jira now?`)) act(() => api(`/api/runs/${encodeURIComponent(v.runId)}/bugs/file`, { method: 'POST', body: { approve: true, planHash: v.plan.hash } }), 'Bugs filed'); };
 }
