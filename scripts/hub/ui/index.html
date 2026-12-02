@@ -617,7 +617,7 @@ function stagePanel(stage, s) {
       return `<div class="card"><h2>Generate the runnable spec</h2><p class="muted">Writes <span class="mono">test/${esc(s.key)}/${esc(s.key)}.md</span> from the picked cases, with your answers and the Jira keys.</p>
         <div class="formgrid"><label class="f">Target URL<span>the page under test (blank = environment portalUrl)</span><input type="url" id="specTarget" value="${esc(draft.spec ? draft.spec.target : OV.settings.targetUrl || '')}"></label>
         <label class="f">Environment<span>environments/&lt;name&gt;.json</span><select id="specEnv"><option value="">default (${esc(OV.setup.defaultEnvironment || 'none')})</option>${OV.setup.environments.map((e) => `<option ${(draft.spec ? draft.spec.environment : OV.settings.environment) === e ? 'selected' : ''}>${esc(e)}</option>`).join('')}</select></label></div>
-        <div class="row" style="margin-top:12px"><button class="btn primary" id="specBtn">${sp.status === 'done' ? 'Regenerate spec' : 'Generate spec'}</button></div>
+        <div class="row" style="margin-top:12px"><button class="btn primary" id="specBtn">${sp.fileExists ? 'Replace existing spec' : 'Generate spec'}</button></div>
         ${sp.status === 'done' ? `<div class="banner ok" style="margin-top:12px">Wrote <a href="${fileUrl(sp.path)}" target="_blank">${esc(sp.path)}</a> · ${sp.scenarios} scenarios</div>` : ''}</div>`;
     }
     case 'run': {
@@ -654,8 +654,8 @@ function comparableRunNote(comparisons, mode) {
 }
 function runProgress(live) {
   const active = live.rows.filter((r) => r.status === 'running');
-  const elapsed = live.startedAt ? `<span><b>Elapsed</b> <span data-run-start="${esc(live.startedAt)}">${formatRunDuration(Math.max(0, Date.now() - Date.parse(live.startedAt)))}</span></span>` : '';
-  return `<div class="row" style="margin-bottom:8px"><span><b>Active case</b> ${active.length ? active.map((r) => esc(r.name)).join(' · ') : live.counts.done ? 'Between cases' : 'Preparing run'}</span>
+  const elapsed = live.finished ? `<span><b>Duration</b> ${Number.isFinite(live.durationMs) ? formatRunDuration(live.durationMs) : 'Unavailable'}</span>` : live.startedAt ? `<span><b>Elapsed</b> <span data-run-start="${esc(live.startedAt)}">${formatRunDuration(Math.max(0, Date.now() - Date.parse(live.startedAt)))}</span></span>` : '';
+  return `<div class="row" style="margin-bottom:8px"><span><b>Active case</b> ${live.finished ? 'Run finished' : active.length ? active.map((r) => esc(r.name)).join(' · ') : live.counts.done === live.counts.total && live.counts.total ? 'Finalizing report' : live.counts.done ? 'Between cases' : 'Preparing run'}</span>
     <span><b>Completed</b> ${live.counts.done} of ${live.counts.total}</span>${elapsed}<span class="muted" data-run-connection>${esc(runConnection)}</span></div>`;
 }
 
@@ -968,7 +968,8 @@ function wireStage(stage, s) {
   });
   const sb = document.getElementById('specBtn');
   if (sb) sb.onclick = async () => {
-    const body = { target: document.getElementById('specTarget').value, environment: document.getElementById('specEnv').value, force: s.stages.spec.status === 'done' };
+    if (s.stages.spec.fileExists && !confirm('Replace the existing spec with the selected cases? Any manual edits to that file will be replaced.')) return;
+    const body = { target: document.getElementById('specTarget').value, environment: document.getElementById('specEnv').value, force: s.stages.spec.fileExists === true };
     const r = await act(() => api(`/api/stories/${encodeURIComponent(s.key)}/spec`, { method: 'POST', body }), 'Spec written');
     if (r) { selStage = 'run'; render(); }
   };
