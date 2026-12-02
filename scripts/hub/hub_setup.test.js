@@ -116,7 +116,7 @@ function req(base, method, p, { body, token } = {}) {
   const calls = [];
   const jira = fakeJira();
   const fakePrepare = (root) => ({ runDir: 'executions/execu_rerun', session: 'run-1-ab', sessionDir: 'executions/execu_rerun/browser-sessions/run-1-ab', drivers: ['browser'], environment: 'qc', portalUrl: null, userHandles: [], loginMode: 'fresh' });
-  const hub = createHub({ port: 0, spawn: fakeSpawn(calls), fetch: jira, home: tmp('qa-pilot-fakehome-'), prepareRun: fakePrepare, browser: { async open() {}, async close() {} } });
+  const hub = createHub({ port: 0, spawn: fakeSpawn(calls), fetch: jira, home: tmp('qa-pilot-fakehome-'), prepareRun: fakePrepare, browser: { async open() {}, async reset() {}, async close() {} } });
   const base = new URL(await hub.listen()).origin;
   const T = hub.token;
   let PID;

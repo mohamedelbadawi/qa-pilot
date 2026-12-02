@@ -239,7 +239,7 @@ const SCENARIO_RESULT_SCHEMA = {
   required: ['results'],
 };
 
-function scenarioCard({ pluginRoot, spec, header, blocks, runDir, session, sessionDir, drivers, environment, portalUrl, target, loginMode, userHandles, known = [], position }) {
+function scenarioCard({ pluginRoot, spec, header, blocks, runDir, session, sessionDir, drivers, environment, portalUrl, target, loginMode, userHandles, known = [], position, startUrl, chain = false, progressFile = null }) {
   const R = pluginRoot;
   const cli = `npx playwright-cli -s=${session}`;
   const other = drivers.filter((d) => d !== 'browser');
@@ -251,16 +251,17 @@ function scenarioCard({ pluginRoot, spec, header, blocks, runDir, session, sessi
     '',
     '## Run',
     `- Target: ${target || portalUrl || 'the spec\'s Target: line'}${environment ? ` · environment: ${environment} (environments/${environment}.json)` : ''} · login mode: ${loginMode}${userHandles.length ? ` · test users: ${userHandles.join(', ')}` : ''}.`,
-    `- The browser session \`${session}\` is ALREADY OPEN (the hub opened it; earlier test cases may have used it). Start with \`${cli} goto <url>\`. Do not open or close it.`,
+    `- The browser session \`${session}\` is ALREADY OPEN. Do not open or close it.`,
     `- Save screenshots and snapshots under ${sessionDir}/screenshots and ${sessionDir}/logs, named s<N>-<what>.png / .yml.`,
     ...(other.length ? [`- Before the first ${other.join('/')} step read ${R}/skills/${other.includes('api') ? 'api-integration' : other.includes('db') ? 'db-integration' : other.includes('ui-check') ? 'ui-check' : 'ask-kb'}/SKILL.md (and the matching skill for each other prefix).`] : []),
     '',
     '## Browser commands (one command per Bash call — no pipes, no `;`/`&&`, never write to /tmp)',
     `- Navigate: \`${cli} goto <url>\` · reload: \`${cli} reload\`.`,
-    `- Find elements: \`${cli} snapshot --filename=${sessionDir}/logs/s<N>-<what>.yml\`, then the Grep tool on that file for the element's text to get its ref (e.g. e123). Never print a whole snapshot.`,
+    `- Find elements: \`${cli} snapshot --filename=${sessionDir}/logs/s<N>-<what>.yml\`, then \`node "${R}/scripts/hub/find.js" ${sessionDir}/logs/s<N>-<what>.yml "<visible text>"\` — it prints the matching elements with their refs in a few lines. NEVER Read, cat or Grep a snapshot file (each is ~10k tokens).`,
+    '- Refs that start with f (e.g. f11e44) are inside a frame: use them exactly as printed.',
     `- Act: \`${cli} click <ref>\` · \`${cli} fill <ref> "<text>"\` · \`${cli} select <ref> <value>\` · \`${cli} press Enter\`. Refs change after navigation: snapshot again.`,
     `- Verify visibility: \`${cli} eval "() => getComputedStyle(document.querySelector('<css>')).display"\` — text in the DOM is not proof it is shown.`,
-    `- Evidence: \`${cli} screenshot --filename=${sessionDir}/screenshots/s<N>-<what>.png\` (at least one per test case) and \`${cli} console error\`.`,
+    `- Evidence: \`${cli} screenshot --filename=${sessionDir}/screenshots/s<N>-<what>.png\` (at least one per test case) and \`${cli} console error\`. Do not open screenshots to look at them — verify with eval and find.js.`,
     `- If a command fails unexpectedly, read ${R}/skills/browser-driver/references/experience/gotchas.md once before deciding retry vs defect.`,
     ...(loginMode === 'session' && userHandles.length ? [`- If a test case needs a logged-in user, read ${R}/skills/browser-driver/references/tools/login-state.md first.`] : []),
     `- A secret field ({ "envSecret": … } in the environment file): read ${R}/skills/browser-driver/references/tools/fill-secret.md first.`,
@@ -271,13 +272,17 @@ function scenarioCard({ pluginRoot, spec, header, blocks, runDir, session, sessi
     '## Verdicts',
     '- Console errors that already appear on every page load before any step of yours (e.g. blocked font/stylesheet loads, ad scripts) are a site-wide issue: report them once as a defect with siteWide: true (unless listed as known below) and judge the test case only on NEW errors or failed requests its own steps cause.',
     '- passed = every Expect is met. failed = an Expect is not met (the app answered wrong). blocked = it could not be tested (undefined data, missing user, the spec leaves the expected behaviour open).',
+    '- Before you mark failed because an action had no visible effect: take a new snapshot, find the element again with find.js, act once more, and verify with eval. Only if the expected change is still absent is it failed — and say that you tried twice.',
     '- warning only when an Expect is ambiguous or only partly met — say which part. Never use warning for a known or site-wide issue.',
     '- Never use `--force`, `force: true` or a JavaScript click: if something covers the element (an ad, a cookie banner), close it or scroll, then click again; if it still cannot be clicked, that is the finding.',
     '',
     '## Return (structured output): one entry per test case below — n, status, note, steps (desc/status/note), screenshots (the paths you saved), defects (title, severity, siteWide, steps, expected, actual, evidence paths).',
     '',
     '## This test case',
-    `- ${blocks.length === 1 ? `Test case ${position}` : `Test cases ${position} — a stateful chain: run them in order`} · spec ${spec}${header.length ? ` (${header.join(' · ')})` : ''}`,
+    `- ${blocks.length === 1 ? `Test case ${position}` : chain ? `Test cases ${position} — a stateful chain: run them in order, keeping the browser state` : `Test cases ${position} — independent: run them in order`} · spec ${spec}${header.length ? ` (${header.join(' · ')})` : ''}`,
+    `- The hub has reset the browser (no cookies, empty storage) and opened ${startUrl || 'the target'}. Start from there.`,
+    ...(blocks.length > 1 && !chain ? [`- Before EACH test case after the first, reset it yourself: \`${cli} cookie-clear\`, \`${cli} localstorage-clear\`, then \`${cli} goto ${startUrl || '<target>'}\`.`] : []),
+    ...(blocks.length > 1 && progressFile ? [`- Live progress: before each test case N run \`node "${R}/scripts/hub/progress.js" --file ${progressFile} --spec ${spec} --scenario N --status running\`, and after it the same with --status <verdict> --note "<one line>".`] : []),
     ...(known.length ? [`- Known site-wide issues, already reported — do NOT report them again: ${known.join(' · ')}`] : []),
     '',
     ...blocks.map((b) => b.text),
@@ -297,6 +302,12 @@ const CARD_ALLOWED_TOOLS = [
   'Read', 'Write', 'Edit', 'Glob', 'Grep',
   'Bash(npx playwright-cli:*)', 'Bash(./node_modules/.bin/playwright-cli:*)', 'Bash(node:*)', 'Bash(mkdir:*)',
 ];
+// Card runs: no reading snapshot files (≈10k tokens each — use find.js) and, except for
+// design checks, no opening screenshots as images.
+const cardDisallowed = (phase) => [
+  'Read(./executions/**/*.yml)', 'Bash(cat:*)',
+  ...(phase === 'uicheck' ? [] : ['Read(./executions/**/*.png)', 'Read(./executions/**/*.jpg)']),
+];
 const RUN_DISALLOWED_TOOLS = ['Read(./.env)', 'Read(./.env.*)', 'Bash(cat .env*)', 'Bash(git push:*)', 'Bash(curl:*)'];
 
-module.exports = { GAPS_SCHEMA, CASES_SCHEMA, GAP_CATEGORIES, gapsPrompt, casesPrompt, runPrompt, runCard, scenarioCard, SCENARIO_RESULT_SCHEMA, CARD_RULES, CARD_TOOLS, CARD_ALLOWED_TOOLS, RUN_ALLOWED_TOOLS, RUN_DISALLOWED_TOOLS };
+module.exports = { GAPS_SCHEMA, CASES_SCHEMA, GAP_CATEGORIES, gapsPrompt, casesPrompt, runPrompt, runCard, scenarioCard, cardDisallowed, SCENARIO_RESULT_SCHEMA, CARD_RULES, CARD_TOOLS, CARD_ALLOWED_TOOLS, RUN_ALLOWED_TOOLS, RUN_DISALLOWED_TOOLS };
