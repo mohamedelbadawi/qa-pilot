@@ -178,7 +178,7 @@ function createBugs({ store, emit = () => {}, claudeBin, spawn, env, fetch, find
       running.set(runId, child);
       done.then((r) => {
         running.delete(runId);
-        if (!r.ok) { save(runId, { status: 'failed', error: r.error, costUsd: r.costUsd || 0, promptChars: prompt.length }); return; }
+        if (!r.ok) { save(runId, { status: 'failed', error: r.error, promptChars: prompt.length }); return; }
         const allowed = new Map(picked.map((d) => [d.key, new Set(d.evidence)]));
         const drafts = ((r.structured && r.structured.bugs) || []).filter((b) => allowed.has(String(b.defectId))).map((b, i) => {
           const source = picked.find((p) => p.key === String(b.defectId)) || {};
@@ -191,7 +191,7 @@ function createBugs({ store, emit = () => {}, claudeBin, spawn, env, fetch, find
           };
         });
         log(runId, `✔ ${plural(drafts.length, 'bug draft')} ready — review them`);
-        save(runId, { status: 'drafted', drafts, costUsd: r.costUsd || 0, promptChars: prompt.length, usage: r.usage || null });
+        save(runId, { status: 'drafted', drafts, promptChars: prompt.length, usage: r.usage || null });
       });
       return { started: 'draft' };
     },

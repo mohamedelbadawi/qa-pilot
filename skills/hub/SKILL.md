@@ -26,7 +26,7 @@ Arguments: (the argument text the user typed after the command's name)
      browser install, permissions), pick a Jira story, review gaps, answer questions, approve
      test cases for Jira, run the tests, file defects as Jira bugs, and follow the trends;
    - stages marked "runs Claude in the background" use their own Claude Code login and the
-     per-stage budget set on the Setup page — they should press **Check** on that page once;
+     configured per-stage limit — they can use the Claude connection check in Setup;
    - nothing is written to Jira until they press **Approve and create on Jira** on the plan.
 3. Do not drive the hub yourself and do not poll it. The user stops it with Ctrl+C, or you stop
    the background process when they ask.
