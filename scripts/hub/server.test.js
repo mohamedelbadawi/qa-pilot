@@ -56,6 +56,7 @@ function fakeJira() {
     { method: 'POST', match: '/search/jql', json: (c) => (String(c.body).includes('summary ~') || String(c.body).includes('text ~') ? { issues: [{ key: 'PROJ-9', fields: { summary: 'Customer leaves a review', status: { name: 'Ready' } } }] } : { issues: [] }) },
     { match: '/issue/createmeta/PROJ/issuetypes/10004', json: { total: 3, fields: [{ fieldId: 'summary', required: true }, { fieldId: 'description' }, { fieldId: 'assignee' }] } },
     { match: '/issue/createmeta/PROJ/issuetypes', json: { issueTypes: [{ id: '10001', name: 'Story' }, { id: '10004', name: 'Task' }] } },
+    { match: '/rest/api/3/user/assignable/search', json: [{ accountId: 'acc-9', displayName: 'QA Engineer', emailAddress: 'qa.engineer@example.com' }] },
     { match: '/rest/api/3/user/search', json: [{ accountId: 'acc-9', emailAddress: 'qa.engineer@example.com' }] },
     { match: '/rest/api/3/issueLinkType', json: { issueLinkTypes: [{ id: '1', name: 'Relates' }] } },
     { method: 'POST', match: '/rest/api/3/issueLink', status: 201, text: '' },
@@ -219,6 +220,17 @@ function req(base, method, p, { body, token, host } = {}) {
     assert.strictEqual(r.json.issues[0].tracked, false);
   });
 
+  await test('Jira create choices come from this project before validation', async () => {
+    const r = await req(base, 'GET', P('/jira/choices'), { token: T });
+    assert.strictEqual(r.status, 200, r.text);
+    assert.deepStrictEqual(r.json.issueTypes.map((x) => x.name), ['Story', 'Task']);
+    assert.deepStrictEqual(r.json.linkTypes.map((x) => x.name), ['Relates']);
+    assert.deepStrictEqual(r.json.assignees.map((x) => x.accountId), ['acc-9']);
+    assert.strictEqual(r.json.configuredAssignee, 'qa.engineer@example.com');
+    assert.ok(jira.calls.some((c) => c.url.includes('user/assignable/search?projectKeyOrId=PROJ')));
+    assert.ok(!r.text.includes(SENTINEL));
+  });
+
   await test('bad keys and untracked stories are rejected', async () => {
     assert.strictEqual((await req(base, 'POST', P('/stories'), { token: T, body: { key: '../etc' } })).status, 400);
     assert.strictEqual((await req(base, 'GET', P('/stories/PROJ-404'), { token: T })).status, 404);
@@ -266,6 +278,17 @@ function req(base, method, p, { body, token, host } = {}) {
     assert.strictEqual(s.cases.cases.length, 2, 'review does not change the draft by itself');
     assert.strictEqual((await req(base, 'POST', `${K}/uat/add`, { token: T, body: { id: 1 } })).status, 200);
     assert.strictEqual((await story()).cases.cases.length, 3);
+  });
+
+  await test('dry run accepts Unassigned and verifies a selected project assignee', async () => {
+    const unassigned = await req(base, 'POST', `${K}/validate`, { token: T, body: { selected: [1], artifactType: 'Task', linkType: 'Relates', unassigned: true } });
+    assert.strictEqual(unassigned.json.ok, true, JSON.stringify(unassigned.json.out));
+    assert.strictEqual(unassigned.json.out.validation.assignee, 'Unassigned');
+    assert.ok(!('assignee' in unassigned.json.out.plan[0].request.body.fields));
+    const assigned = await req(base, 'POST', `${K}/validate`, { token: T, body: { selected: [1], artifactType: 'Task', linkType: 'Relates', assigneeAccountId: 'acc-9' } });
+    assert.strictEqual(assigned.json.ok, true, JSON.stringify(assigned.json.out));
+    assert.deepStrictEqual(assigned.json.out.plan[0].request.body.fields.assignee, { accountId: 'acc-9' });
+    assert.strictEqual((await story()).selection.assigneeAccountId, 'acc-9');
   });
 
   await test('create is refused before a validated plan, without approval, or with a stale plan hash', async () => {

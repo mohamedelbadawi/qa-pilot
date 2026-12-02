@@ -196,12 +196,17 @@ async function runJiraSpec(adapter, spec, args, cwd) {
   const blocked = [];
   const validation = {};
 
-  // 1) assignee: spec -> a single configured jira.assignee, then email ->
-  //    accountId via ONE user-search read (O5) — fail closed, never invented.
+  // 1) The Hub may choose a project-assignable accountId or explicitly leave
+  //    the new issues unassigned. Older specs still resolve an email to an ID.
   const configured = cfg.assignees || [];
-  const assignee = (spec.assignee && String(spec.assignee).trim()) ||
-    (configured.length === 1 ? configured[0] : null);
-  if (!assignee) {
+  const leaveUnassigned = spec.unassigned === true;
+  const chosenAccountId = spec.assigneeAccountId && String(spec.assigneeAccountId).trim();
+  const assignee = leaveUnassigned || chosenAccountId ? null :
+    (spec.assignee && String(spec.assignee).trim()) || (configured.length === 1 ? configured[0] : null);
+  if ((leaveUnassigned && (chosenAccountId || spec.assignee)) || (chosenAccountId && spec.assignee)) {
+    blocked.push({ reason: 'conflicting-assignee', message: 'choose either an assignee or Unassigned, not both' });
+  }
+  if (!leaveUnassigned && !chosenAccountId && !assignee) {
     blocked.push({
       reason: 'missing-assignee',
       ...(configured.length > 1 ? { options: configured } : {}),
@@ -210,9 +215,22 @@ async function runJiraSpec(adapter, spec, args, cwd) {
         : 'no assignee — set spec.assignee (ask the user) or jira.assignee in config/project.json',
     });
   }
-  validation.assignee = assignee;
+  validation.assignee = leaveUnassigned ? 'Unassigned' : assignee;
   let accountId = null;
-  if (assignee) {
+  if (chosenAccountId && !leaveUnassigned) {
+    try {
+      const users = await adapter.listAssignableUsers(chosenAccountId);
+      const user = users.find((u) => u.accountId === chosenAccountId);
+      if (user) {
+        accountId = user.accountId;
+        validation.assignee = user.displayName || user.emailAddress || accountId;
+      } else {
+        blocked.push({ reason: 'assignee-not-assignable', message: `the selected Jira user cannot be assigned issues in project ${cfg.project}` });
+      }
+    } catch (e) {
+      blocked.push({ reason: 'assignee-resolution-failed', message: `the selected assignee could not be checked on Jira: ${e.message}` });
+    }
+  } else if (assignee) {
     try {
       const users = await adapter.findUser(assignee);
       const exact = users.filter((u) => String(u.emailAddress || '').toLowerCase() === assignee.toLowerCase());

@@ -139,6 +139,27 @@ function createHub({ projectRoot = null, port = 7380, token = crypto.randomBytes
     }));
   }
 
+  async function jiraChoices(c) {
+    const { resolveTracker } = require(path.join(PLUGIN_ROOT, 'scripts', 'lib', 'tracker', 'index.js'));
+    const adapter = resolveTracker(c.root, { fetch });
+    if (adapter.name !== 'jira') throw Object.assign(new Error('the configured tracker is not Jira'), { status: 409 });
+    const [issueTypes, links, assignable] = await Promise.all([
+      adapter.listIssueTypes(), adapter.listLinkTypes(), adapter.listAssignableUsers(),
+    ].map((call) => call.then((value) => ({ value }), (error) => ({ error: String(error.message || error) }))));
+    if (issueTypes.error) throw new Error(`work item types could not be loaded: ${issueTypes.error}`);
+    const linkTypes = links.value || [];
+    const users = assignable.value || [];
+    return {
+      issueTypes: issueTypes.value,
+      linkTypes: linkTypes.map((x) => ({ name: x.name })),
+      assignees: users.filter((x) => x.accountId).map((x) => ({ accountId: x.accountId, displayName: x.displayName || x.accountId, emailAddress: x.emailAddress || '' })),
+      linkTypeError: links.error || '',
+      assigneeError: assignable.error || '',
+      configuredAssignee: adapter.config.assignees.length === 1 ? adapter.config.assignees[0] : '',
+      configuredLinkType: adapter.config.bugLinkType || '',
+    };
+  }
+
   function serveFile(res, root, rel) {
     const clean = path.normalize(String(rel || '')).replace(/^([/\\])+/, '');
     const abs = path.resolve(root, clean);
@@ -365,6 +386,7 @@ function createHub({ projectRoot = null, port = 7380, token = crypto.randomBytes
     if (R('test-data', 'PUT')) return ok(testData.save(c.root, body.scope, body.storyKey, body.fixture));
     if (R('test-data', 'POST') && r[1] === 'remove') return ok(testData.remove(c.root, body.scope, body.storyKey, body.name));
     if (R('jira', 'GET') && r[1] === 'search') return ok({ issues: await jiraSearch(c, url.searchParams.get('q')) });
+    if (R('jira', 'GET') && r[1] === 'choices') return ok(await jiraChoices(c));
     if (R('explore', 'POST')) return ok(c.pipeline.runCharter({ kind: 'exploratory', charter: body.charter }), 202);
     if (r[0] === 'suites' && r[1] && m === 'PUT') return ok(savedSuites.save(c.root, r[1], body.cases));
     if (R('suites', 'POST') && r[1] === 'run') return ok(c.pipeline.runSuite(String(body.suite || ''), { mode: body.mode }), 202);

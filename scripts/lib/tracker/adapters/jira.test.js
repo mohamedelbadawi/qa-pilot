@@ -313,6 +313,15 @@ const SUBTASK_FIELDS = {
     ]);
   });
 
+  await test('listIssueTypes follows project pages so the dropdown includes later types', async () => {
+    const f = fakeFetch([
+      { match: '/issuetypes?maxResults=100&startAt=1', json: { total: 2, issueTypes: [{ id: '2', name: 'Test' }] } },
+      { match: '/issuetypes?maxResults=100', json: { total: 2, issueTypes: [{ id: '1', name: 'Task' }] } },
+    ]);
+    assert.deepStrictEqual((await createAdapter({ cwd: proj(), fetch: f }).listIssueTypes()).map((x) => x.name), ['Task', 'Test']);
+    assert.strictEqual(f.calls.length, 2);
+  });
+
   // ── other new reads ────────────────────────────────────────────────────────
   await test('listAllFields / findUser / listLinkTypes / listBoards / listSprints hit their pinned routes', async () => {
     const f = fakeFetch([

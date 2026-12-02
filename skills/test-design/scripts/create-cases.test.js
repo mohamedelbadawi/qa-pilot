@@ -483,6 +483,7 @@ const isWrite = (c) => c.method !== 'GET' && !(c.method === 'POST' && c.url.incl
       { match: '/issue/createmeta/PROJ/issuetypes/10004', json: J_TASK_META },
       { match: '/issue/createmeta/PROJ/issuetypes/10002', json: J_SUBTASK_META },
       { match: '/issue/createmeta/PROJ/issuetypes', json: J_TYPES },
+      { match: '/rest/api/3/user/assignable/search', json: [{ accountId: 'acc-9', displayName: 'QA Engineer' }] },
       { match: '/rest/api/3/user/search', json: [{ accountId: 'acc-9', emailAddress: 'qa.engineer@example.com', displayName: 'QA' }] },
       { match: '/rest/api/3/issueLinkType', json: { issueLinkTypes: [{ id: '1', name: 'Relates' }, { id: '2', name: 'Blocks' }] } },
       { method: 'PUT', match: '/rest/api/3/issue/', status: 204, text: '' },
@@ -548,6 +549,24 @@ const isWrite = (c) => c.method !== 'GET' && !(c.method === 'POST' && c.url.incl
     assert.deepStrictEqual(linkBody.inwardIssue, { key: 'PROJ-9' });
     assert.ok(!JSON.stringify(out).includes('TestedBy'), 'testedBy is never emitted on Jira');
     assert.strictEqual(f.calls.filter(isJiraWrite).length, 0, 'dry run writes nothing');
+  });
+
+  await test('jira: explicit Unassigned omits the field; selected accountId must be project-assignable', async () => {
+    const dir = jproj();
+    const unassigned = await run(['--spec', jSpec(dir, { assignee: undefined, unassigned: true })], { cwd: dir, fetch: fakeFetch(jroutes()) });
+    assert.strictEqual(unassigned.code, 0, JSON.stringify(unassigned.out));
+    assert.strictEqual(unassigned.out.validation.assignee, 'Unassigned');
+    assert.ok(!('assignee' in unassigned.out.plan[0].request.body.fields));
+
+    const f = fakeFetch(jroutes());
+    const assigned = await run(['--spec', jSpec(dir, { assignee: undefined, assigneeAccountId: 'acc-9' })], { cwd: dir, fetch: f });
+    assert.strictEqual(assigned.code, 0, JSON.stringify(assigned.out));
+    assert.deepStrictEqual(assigned.out.plan[0].request.body.fields.assignee, { accountId: 'acc-9' });
+    assert.ok(f.calls.some((c) => c.url.includes('user/assignable/search?') && c.url.includes('accountId=acc-9')));
+
+    const stale = await run(['--spec', jSpec(dir, { assignee: undefined, assigneeAccountId: 'not-in-project' })], { cwd: dir, fetch: fakeFetch(jroutes()) });
+    assert.strictEqual(stale.code, 2);
+    assert.ok(stale.out.blocked.some((b) => b.reason === 'assignee-not-assignable'));
   });
 
   await test('jira: no linkType anywhere → blocked with the LIVE link-type options, Relates recommended (A-3)', async () => {
