@@ -263,7 +263,18 @@ const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&':
 const fileUrl = (p) => `/files?pid=${encodeURIComponent(PID)}&p=${encodeURIComponent(p)}&t=${TOKEN}`;
 const fmtDate = (s) => (s ? new Date(s).toLocaleString() : '—');
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
-const money = (n) => `$${(Number(n) || 0).toFixed(2)}`;
+const tokenCount = (usage) => usage ? usage.input + usage.cacheRead + usage.cacheWrite + usage.output : null;
+const tokenLabel = (usage) => Number.isFinite(tokenCount(usage)) ? tokenCount(usage).toLocaleString() + ' tokens' : 'Usage unavailable';
+function tokenChange(usage, previous) {
+  if (!usage || !previous?.usage) return '';
+  const prior = tokenCount(previous.usage), delta = tokenCount(usage) - prior;
+  if (!delta) return 'Same token usage';
+  const pct = prior > 0 ? ` (${(Math.abs(delta) / prior * 100).toLocaleString(undefined, { maximumFractionDigits: 1 })}%)` : '';
+  return `${Math.abs(delta).toLocaleString()} ${delta > 0 ? 'more' : 'fewer'} tokens${pct}`;
+}
+// Strip only Hub-generated cost text from activity recorded by older releases.
+const activityText = (line) => String(line).replace(/((?:✔ Claude finished|✖ Claude stopped with an error: .*|Σ .*tokens: .*)) · \$\d+\.\d+$/, '$1')
+  .replace(/the run reached its budget of \$[\d.]+ \(Setup → budget per step\)/g, 'the run reached its configured budget');
 const STATUS_TXT = { pending: 'Not started', running: 'Running', waiting: 'Needs you', done: 'Done', failed: 'Failed', skipped: 'Skipped' };
 
 const GLOBAL_API = /^\/api\/(projects|claude|update|launcher|global-tasks|version)(\/|$|\?)/;
@@ -434,11 +445,11 @@ function nextAction(s) {
 }
 function storiesTable(list) {
   if (!list.length) return view.name === 'stories' ? '<div class="empty">No stories yet — search Jira above to add one.</div>' : '<div class="empty">No stories yet. Add one from <a href="#/stories">Stories</a>.</div>';
-  return `<div class="table-scroll responsive-table"><table class="stories-table"><thead><tr><th>Story</th><th>Progress</th><th>Status</th><th>Gaps</th><th>Cases</th><th>On Jira</th><th>Last run</th><th>Spend</th></tr></thead><tbody>${list.map((s) => `
+  return `<div class="table-scroll responsive-table"><table class="stories-table"><thead><tr><th>Story</th><th>Progress</th><th>Status</th><th>Gaps</th><th>Cases</th><th>On Jira</th><th>Last run</th></tr></thead><tbody>${list.map((s) => `
     <tr class="click" onclick="location.hash='#/story/${encodeURIComponent(s.key)}'">
       <td data-label="Story"><a class="story-link mono" href="#/story/${encodeURIComponent(s.key)}">${esc(s.key)}</a><div>${esc(s.title || (s.suiteOnly ? `Suite ${s.suiteOnly}` : ''))}</div>${s.epic ? `<div class="muted" style="font-size:12px">Epic ${esc(s.epic.id)} · ${esc(s.epic.title || '')}</div>` : ''}</td>
       <td data-label="Progress">${pipe(s.stages)}</td><td data-label="Status">${nextAction(s)}</td><td data-label="Gaps">${s.gaps || '—'}</td><td data-label="Cases">${s.cases || '—'}</td><td data-label="On Jira">${s.created || '—'}</td>
-      <td data-label="Last run">${s.lastRun ? countsBar(s.lastRun) : '<span class="muted">—</span>'}</td><td class="mono" data-label="Spend">${money(s.cost)}</td></tr>`).join('')}</tbody></table></div>`;
+      <td data-label="Last run">${s.lastRun ? countsBar(s.lastRun) : '<span class="muted">—</span>'}</td></tr>`).join('')}</tbody></table></div>`;
 }
 
 // ── Overview ───────────────────────────────────────────────────────────────
@@ -447,7 +458,7 @@ function renderOverview() {
   const waiting = OV.stories.filter((s) => Object.values(s.stages).includes('waiting'));
   const runs = OV.runs.slice(0, 10);
   const pf = runs.reduce((a, r) => { const s = r.summary || {}; a.p += (s.passed || 0) + (s.flaky || 0); a.t += (s.passed || 0) + (s.flaky || 0) + (s.failed || 0); a.d += r.defects.length; return a; }, { p: 0, t: 0, d: 0 });
-  const spend = OV.stories.reduce((a, s) => a + s.cost, 0);
+
   const goal = localStorage.getItem(setupPathKey());
   const continueSetup = Object.hasOwn(SETUP_PATHS, goal) ? setupReadiness(goal, OV.setup) : null;
   const active = st.filter((story) => story.stages.run !== 'done');
@@ -468,7 +479,7 @@ function renderOverview() {
       <div class="card kpi"><div class="v">${OV.runs.length}</div><div class="l">Test runs</div></div>
       <div class="card kpi"><div class="v">${pf.t ? Math.round((pf.p / pf.t) * 100) + '%' : '—'}</div><div class="l">Pass rate · last 10</div></div>
       <div class="card kpi"><div class="v">${pf.d}</div><div class="l">Defects · last 10</div></div>
-      <div class="card kpi"><div class="v">${money(spend)}</div><div class="l">Claude spend</div></div>
+      <div class="card kpi"><div class="v">${tokenCount(OV.runs[0]?.hub?.usage)?.toLocaleString() ?? '—'}</div><div class="l">Tokens · latest run</div></div>
     </div>
     <div class="card" style="margin-bottom:14px"><div class="row spread"><h2>Stories</h2><a class="btn small" href="#/stories">+ Add story</a></div>${storiesTable(OV.stories)}</div>
     <div class="card"><div class="row spread"><h2>Recent test runs</h2><a href="#/runs">All runs →</a></div>${runsTable(runs)}</div>`;
@@ -526,7 +537,7 @@ function renderStory() {
     <div class="stage-body"><div>${stageError(s.stages[stage])}${stagePanel(stage, s)}</div>
       ${stage === 'run'
         ? '<div><details class="case" data-run-details="run-log"><summary>Run activity log</summary><div class="log" id="log"></div></details></div>'
-        : `<div><div class="row spread" style="margin-bottom:6px"><b>Activity · ${esc(OV.labels[stage])}</b><span class="muted" style="font-size:12px">${s.stages[stage].costUsd ? money(s.stages[stage].costUsd) : ''}</span></div><div class="log" id="log"></div></div>`}</div>`;
+        : `<div><div class="row spread" style="margin-bottom:6px"><b>Activity · ${esc(OV.labels[stage])}</b><span class="muted" style="font-size:12px">${s.stages[stage].usage ? tokenLabel(s.stages[stage].usage) : ''}</span></div><div class="log" id="log"></div></div>`}</div>`;
   const lg = document.getElementById('log');
   const lines = s.logs[stage] || [];
   lg.innerHTML = lines.length ? '' : '<span class="muted">Nothing yet.</span>';
@@ -536,26 +547,26 @@ function renderStory() {
 function appendLog(line) {
   const lg = document.getElementById('log'); if (!lg) return;
   if (lg.firstChild && lg.firstChild.classList && lg.firstChild.classList.contains('muted')) lg.innerHTML = '';
-  const d = document.createElement('div'); d.className = `ln${/✖|⚠/.test(line) ? ' err' : /✔/.test(line) ? ' ok' : ''}`; d.textContent = line;
+  const d = document.createElement('div'); d.className = `ln${/✖|⚠/.test(line) ? ' err' : /✔/.test(line) ? ' ok' : ''}`; d.textContent = activityText(line);
   const atEnd = lg.scrollTop + lg.clientHeight >= lg.scrollHeight - 30;
   lg.appendChild(d); if (atEnd) lg.scrollTop = lg.scrollHeight;
 }
 function stageError(st) {
   if (!st || st.status !== 'failed' || !st.error) return '';
   const plain = st.errorPlain && st.errorPlain !== st.error;
-  return `<div class="banner bad"><b>This step failed.</b> ${esc(plain ? st.errorPlain : st.error)}${st.errorFix ? ` <a href="${esc(st.errorFix.href)}">${esc(st.errorFix.label)} →</a>` : ''}${plain ? `<details style="margin-top:6px"><summary class="muted" style="cursor:pointer">Technical details</summary><div class="mono" style="font-size:12px;margin-top:4px;word-break:break-word">${esc(st.error)}</div></details>` : ''}</div>`;
+  return `<div class="banner bad"><b>This step failed.</b> ${esc(activityText(plain ? st.errorPlain : st.error))}${st.errorFix ? ` <a href="${esc(st.errorFix.href)}">${esc(st.errorFix.label)} →</a>` : ''}${plain ? `<details style="margin-top:6px"><summary class="muted" style="cursor:pointer">Technical details</summary><div class="mono" style="font-size:12px;margin-top:4px;word-break:break-word">${esc(activityText(st.error))}</div></details>` : ''}</div>`;
 }
 const runBtn = (label, path, primary = true, extra = '') => `<button class="btn ${primary ? 'primary' : ''}" ${STORY.running ? 'disabled' : ''} onclick="runStage('${path}')"${extra}>${esc(label)}</button>`;
 async function runStage(path, body) { selStage = null; await act(() => api(`/api/stories/${encodeURIComponent(STORY.key)}/${path}`, { method: 'POST', body: body || {} }), 'Started'); }
 const modelName = (id) => ({ 'claude-opus-5-5': 'Opus 5.5', 'claude-sonnet-5-5': 'Sonnet 5.5', 'claude-haiku-5-5': 'Haiku 5.5', 'claude-fable-5-2': 'Fable 5.2' }[id] || id || 'default');
-const costNote = (phase) => { const m = (OV.settings.models || {})[phase] || {}; return `<span class="muted" style="font-size:12px">Runs Claude in the background · <b>${esc(modelName(m.model))}</b>${m.effort ? ` · ${esc(m.effort)} effort` : ''} · up to ${money(OV.settings.maxBudgetUsd)} · <a href="#/setup">change</a></span>`; };
+const modelNote = (phase) => { const m = (OV.settings.models || {})[phase] || {}; return `<span class="muted" style="font-size:12px">Runs Claude in the background · <b>${esc(modelName(m.model))}</b>${m.effort ? ` · ${esc(m.effort)} effort` : ''} · <a href="#/setup">change</a></span>`; };
 
 function stagePanel(stage, s) {
   const st = s.stages[stage];
   switch (stage) {
     case 'context': {
       const c = s.context;
-      if (!c) return `<div class="card"><h2>Read the story from Jira</h2><p class="muted">Reads the story, its parent epic, linked issues and sub-tasks. Read-only, no Claude cost.</p>${runBtn(st.status === 'running' ? 'Reading…' : 'Read from Jira', 'context')}</div>`;
+      if (!c) return `<div class="card"><h2>Read the story from Jira</h2><p class="muted">Reads the story, its parent epic, linked issues and sub-tasks. Reads Jira directly.</p>${runBtn(st.status === 'running' ? 'Reading…' : 'Read from Jira', 'context')}</div>`;
       return `<div class="card"><div class="row spread"><h2>Story</h2>${runBtn('Re-read from Jira', 'context', false)}</div>
         ${c.story.acceptanceCriteria ? `<b>Acceptance criteria</b><div class="prose" style="margin:6px 0 12px">${esc(c.story.acceptanceCriteria)}</div>` : ''}
         <b>Description</b><div class="prose" style="margin:6px 0 12px">${esc(c.story.description || '—')}</div>
@@ -566,11 +577,11 @@ function stagePanel(stage, s) {
           <div class="card"><h2>Epic</h2>${c.epic ? `<b class="mono">${esc(c.epic.id)}</b> ${esc(c.epic.title || '')}<div class="prose" style="margin-top:8px">${esc(c.epic.description || '—')}</div>` : '<p class="muted">No parent epic.</p>'}</div>
           <div class="card"><h2>Linked issues & sub-tasks</h2>${[...c.linkedIssues.map((l) => `<div><span class="muted">${esc(l.relation)}</span> <b class="mono">${esc(l.id)}</b> ${esc(l.title)} <span class="pill">${esc(l.state || '')}</span></div>`), ...c.subtasks.map((t) => `<div><span class="muted">sub-task</span> <b class="mono">${esc(t.id)}</b> ${esc(t.title)} <span class="pill">${esc(t.state || '')}</span></div>`)].join('') || '<p class="muted">None.</p>'}</div>
         </div>
-        <div class="card" style="margin-top:14px"><div class="row spread"><div><b>Next: gap review</b><div>${costNote('gaps')}</div></div>${runBtn(s.stages.gaps.status === 'done' ? 'Run gap review again' : 'Run gap review', 'gaps')}</div></div>`;
+        <div class="card" style="margin-top:14px"><div class="row spread"><div><b>Next: gap review</b><div>${modelNote('gaps')}</div></div>${runBtn(s.stages.gaps.status === 'done' ? 'Run gap review again' : 'Run gap review', 'gaps')}</div></div>`;
     }
     case 'gaps': {
       const g = s.gaps;
-      if (!g) return `<div class="card"><h2>Gap review</h2><p class="muted">Claude compares the story with its epic, linked issues and your conventions, and lists every gap with one question each.</p><div class="row">${runBtn(st.status === 'running' ? 'Reviewing…' : 'Run gap review', 'gaps')}${costNote('gaps')}</div></div>`;
+      if (!g) return `<div class="card"><h2>Gap review</h2><p class="muted">Claude compares the story with its epic, linked issues and your conventions, and lists every gap with one question each.</p><div class="row">${runBtn(st.status === 'running' ? 'Reviewing…' : 'Run gap review', 'gaps')}${modelNote('gaps')}</div></div>`;
       return `<div class="card"><div class="row spread"><h2>Gap review</h2>${runBtn('Run again', 'gaps', false)}</div><p>${esc(g.summary)}</p>
         <b>Acceptance criteria</b><ol>${g.acceptanceCriteria.map((a) => `<li>${esc(a)}</li>`).join('')}</ol>
         <table><thead><tr><th>Gap</th><th>Risk</th><th>What is missing</th><th>Question</th></tr></thead><tbody>${g.gaps.map((x) => `<tr><td class="mono"><b>${esc(x.id)}</b><div class="muted">${esc(x.category)}</div></td><td><span class="pill ${esc(x.risk)}">${esc(x.risk)}</span></td><td>${esc(x.missing)}</td><td>${esc(x.question)}</td></tr>`).join('')}</tbody></table>
@@ -596,7 +607,7 @@ function stagePanel(stage, s) {
             <label><input type="radio" name="${esc(x.id)}" value="__skip" ${d.sel === '__skip' ? 'checked' : ''}> Skip — leave it open</label></div></div>`;
         }).join('')}
         <div class="row"><button class="btn primary" type="submit">Save answers</button></div></form></div>
-        ${s.stages.answers.status === 'done' ? `<div class="card" style="margin-top:14px"><div class="row spread"><div><b>Next: draft test cases</b><div>${costNote('cases')}</div></div>${runBtn(s.stages.cases.status === 'done' ? 'Draft again' : 'Draft test cases', 'cases')}</div></div>` : ''}`;
+        ${s.stages.answers.status === 'done' ? `<div class="card" style="margin-top:14px"><div class="row spread"><div><b>Next: draft test cases</b><div>${modelNote('cases')}</div></div>${runBtn(s.stages.cases.status === 'done' ? 'Draft again' : 'Draft test cases', 'cases')}</div></div>` : ''}`;
     }
     case 'cases':
     case 'select': return casesPanel(s, stage);
@@ -619,7 +630,7 @@ function stagePanel(stage, s) {
       return `<div class="card"><h2>${retrySource ? 'Retry failed cases' : 'Execute'}</h2>
         ${retrySource ? `<p>${plural(s.live.retryCases.length, 'case')} in this retry · <a href="#/run/${encodeURIComponent(retrySource)}">Original run</a></p>` : `<p class="muted">Claude runs <span class="mono">test/${esc(suite || '…')}</span> in a real browser with the test-execution skill, autonomously (no checkpoints), and writes the report, evidence and dashboard.</p>
         <div class="row"><select id="runMode"><option value="efficient" ${OV.settings.runMode === 'efficient' ? 'selected' : ''}>One session per test case</option><option value="single" ${!['efficient', 'parallel'].includes(OV.settings.runMode) ? 'selected' : ''}>One session per spec (recommended)</option><option value="parallel" ${OV.settings.runMode === 'parallel' ? 'selected' : ''}>Parallel — one browser per spec (uses more quota)</option></select>
-        ${s.suiteOnly ? `<button class="btn primary" id="runBtn" ${s.running ? 'disabled' : ''}>Run again</button>` : `<button class="btn primary" id="runBtn" ${s.running || s.stages.spec.status !== 'done' ? 'disabled' : ''}>${r.status === 'done' ? 'Run again' : 'Run tests'}</button>`}${costNote('run')}</div><div class="muted" id="storyRunComparison">${comparableRunNote(OV.storyComparison, mode)}</div>`}
+        ${s.suiteOnly ? `<button class="btn primary" id="runBtn" ${s.running ? 'disabled' : ''}>Run again</button>` : `<button class="btn primary" id="runBtn" ${s.running || s.stages.spec.status !== 'done' ? 'disabled' : ''}>${r.status === 'done' ? 'Run again' : 'Run tests'}</button>`}${modelNote('run')}</div><div class="muted" id="storyRunComparison">${comparableRunNote(OV.storyComparison, mode)}</div>`}
         <div class="row" style="margin-top:8px">${pwBtn('btn small')}<span class="muted" style="font-size:12px">Watch the test browsers live while the run is going.</span></div>
         ${s.live ? `<div class="card" style="margin-top:12px;background:var(--panel-2)"><h2 style="margin-bottom:6px">Test cases</h2>${scenarioTable(s.live)}</div>` : ''}
         ${r.status === 'done' && r.runDir ? `<div class="banner ok" style="margin-top:14px"><div class="row spread"><div><b>Run finished</b> · <span class="mono">${esc(r.runDir)}</span></div>${countsBar(r.summary)}</div>
@@ -638,7 +649,7 @@ function comparableRunNote(comparisons, mode) {
   const last = comparisons?.[mode];
   if (!last) return '';
   return `<a href="#/run/${encodeURIComponent(last.id)}" class="muted">Last comparable run</a> · ${[
-    Number.isFinite(last.costUsd) ? money(last.costUsd) : '', Number.isFinite(last.durationMs) ? formatRunDuration(last.durationMs) : '',
+    last.usage ? tokenLabel(last.usage) : '', Number.isFinite(last.durationMs) ? formatRunDuration(last.durationMs) : '',
   ].filter(Boolean).join(' · ')}`;
 }
 function runProgress(live) {
@@ -716,7 +727,7 @@ function uatPanel(s) {
 }
 function casesPanel(s, stage) {
   const doc = s.cases;
-  if (!doc) return `<div class="card"><h2>Test cases</h2><p class="muted">Save your answers, then draft the cases.</p>${s.stages.answers.status === 'done' ? `<div class="row">${runBtn(s.stages.cases.status === 'running' ? 'Drafting…' : 'Draft test cases', 'cases')}${costNote('cases')}</div>` : ''}</div>`;
+  if (!doc) return `<div class="card"><h2>Test cases</h2><p class="muted">Save your answers, then draft the cases.</p>${s.stages.answers.status === 'done' ? `<div class="row">${runBtn(s.stages.cases.status === 'running' ? 'Drafting…' : 'Draft test cases', 'cases')}${modelNote('cases')}</div>` : ''}</div>`;
   if (!draft.pick) draft.pick = new Set(s.selection ? s.selection.ids : doc.cases.map((c) => c.id));
   const plan = s.plan && !s.plan.documentOnly ? s.plan : null;
   const blocked = plan && !plan.ok ? (plan.out.blocked || []) : [];
@@ -976,9 +987,9 @@ function wireStage(stage, s) {
 // ── Runs ───────────────────────────────────────────────────────────────────
 function runsTable(runs) {
   if (!runs.length) return '<div class="empty">No test runs yet. <a href="#/stories">Run a story</a> or <a href="#/suites">run a suite</a> to see results here.</div>';
-  return `<div class="table-scroll responsive-table"><table class="runs-table"><thead><tr><th>Run</th><th>When</th><th>Env</th><th>Result</th><th>Defects</th><th></th></tr></thead><tbody>${runs.map((r) => `
+  return `<div class="table-scroll responsive-table"><table class="runs-table"><thead><tr><th>Run</th><th>When</th><th>Env</th><th>Result</th><th>Tokens</th><th>Defects</th><th></th></tr></thead><tbody>${runs.map((r) => `
     <tr class="click" onclick="if(!event.target.closest('a'))location.hash='#/run/${encodeURIComponent(r.id)}'"><td data-label="Run"><a class="run-link" href="#/run/${encodeURIComponent(r.id)}">${esc(r.title)}</a><div class="mono muted">${esc(r.id)}</div></td><td data-label="When">${esc(fmtDate(r.startedAt))}${r.durationMs ? `<div class="muted">${Math.round(r.durationMs / 1000)} s</div>` : ''}</td><td data-label="Environment">${esc(r.environment || '—')}</td>
-    <td data-label="Result">${countsBar(r.summary)}</td><td data-label="Defects">${r.defects.length ? r.defects.map((d) => `<div><span class="pill ${d.severity === 'Critical' || d.severity === 'High' ? 'failed' : d.severity === 'Medium' ? 'warn' : ''}">${esc(d.severity)}</span> ${esc(d.title)}</div>`).join('') : '<span class="muted">none</span>'}</td>
+    <td data-label="Result">${countsBar(r.summary)}</td><td data-label="Tokens">${tokenLabel(r.hub?.usage)}${r.previousUsage ? `<div class="muted">${tokenChange(r.hub.usage, r.previousUsage)}</div>` : ''}</td><td data-label="Defects">${r.defects.length ? r.defects.map((d) => `<div><span class="pill ${d.severity === 'Critical' || d.severity === 'High' ? 'failed' : d.severity === 'Medium' ? 'warn' : ''}">${esc(d.severity)}</span> ${esc(d.title)}</div>`).join('') : '<span class="muted">none</span>'}</td>
     <td data-label="Actions" style="text-align:right;white-space:nowrap">${r.report ? `<a class="btn small" target="_blank" href="${fileUrl(r.report)}">Dashboard ↗</a>` : ''} <a class="btn small primary" href="#/run/${encodeURIComponent(r.id)}">Open</a></td></tr>`).join('')}</tbody></table></div>`;
 }
 function trendChart(runs) {
@@ -1302,6 +1313,15 @@ const pwBtn = (cls = 'btn') => `<button class="${cls}" data-pw title="Watch the 
 function openProject(id, sub = '') { setProject(id); location.hash = `#/${sub}`; }
 
 // ── Run detail: results, re-run failed, file bugs ───────────────────────────
+function runUsagePanel(runId, summary) {
+  const usage = summary.run?.hub?.usage;
+  if (!usage) return '<div class="card"><h2>Token usage</h2><p>Usage unavailable for this run.</p></div>';
+  const previous = OV.runs.find((run) => run.id === runId)?.previousUsage;
+  return `<div class="card"><h2>Token usage</h2><strong>${tokenLabel(usage)}</strong>
+    <p>New input ${usage.input.toLocaleString()} · Cache reads ${usage.cacheRead.toLocaleString()} · Cache writes ${usage.cacheWrite.toLocaleString()} · Output ${usage.output.toLocaleString()}</p>
+    ${previous ? `<p>${tokenChange(usage, previous)} versus the <a href="#/run/${encodeURIComponent(previous.id)}">previous matching run</a> (${tokenLabel(previous.usage)}).</p>`
+      : '<p class="muted">No comparable earlier run with recorded usage.</p>'}</div>`;
+}
 function renderRun() {
   const v = RUN; const s = v.summary || {};
   const cases = s.testCases || [];
@@ -1318,6 +1338,7 @@ function renderRun() {
       ${retry.failed ? `<details class="case" data-run-details="retry"><summary>${retry.unresolved.length ? 'Retry unavailable · failed cases could not be matched' : `Retry scope · ${plural(retry.cases.length, 'case')}${retry.cases.length > retry.failed ? ' including stateful chain cases' : ''}`}</summary><ul>${(retry.unresolved.length ? retry.unresolved : retry.cases).map((r) => `<li>${esc(r.name)} <span class="mono muted">${esc(r.spec || '')}${r.n ? `#${r.n}` : ''}</span>${r.stateful ? ' · stateful chain' : ''}</li>`).join('')}</ul></details>` : ''}
       <details class="case" data-run-details="raw"><summary>Raw run artifacts</summary><div class="row"><a target="_blank" href="${fileUrl(`executions/${v.runId}/report.md`)}">Run report</a><a target="_blank" href="${fileUrl(`executions/${v.runId}/run-summary.json`)}">Run summary (JSON)</a></div></details>
       ${s.run?.hub?.sourceRunId ? `<a href="#/run/${encodeURIComponent(s.run.hub.sourceRunId)}">Original run</a>` : ''}</div>
+    ${runUsagePanel(v.runId, s)}
     <div class="stage-body"><div>
       <div class="card"><div class="row spread"><h2>File defects on Jira</h2>${v.defects.length ? `<button class="btn ${drafts.length ? '' : 'primary'}" id="draftBtn" ${v.running ? 'disabled' : ''}>${v.running ? 'Drafting…' : drafts.length || v.status === 'failed' ? 'Draft again' : `Draft ${plural(v.defects.length, 'bug report')}`}</button>` : ''}</div>
         ${drafts.length && (JIRA_CHOICES?.error || JIRA_CHOICES?.linkTypeError || JIRA_CHOICES?.assigneeError) ? `<div class="banner warn">Some Jira choices could not be loaded: ${esc(JIRA_CHOICES.error || JIRA_CHOICES.linkTypeError || JIRA_CHOICES.assigneeError)} <button class="btn small" id="bugChoicesRetry">Retry</button></div>` : ''}
@@ -1327,7 +1348,7 @@ function renderRun() {
         ${drafts.length ? `<div class="row" style="margin-top:10px"><button class="btn primary" id="bugValBtn" ${!JIRA_CHOICES || JIRA_CHOICES.error || JIRA_CHOICES.linkTypeError ? 'disabled' : ''}>Validate ${plural(drafts.filter((d) => d.include).length, 'bug')} (dry run)</button></div>` : ''}
         ${plan ? bugPlan(plan, v) : ''}
       </div></div>
-      <div><b>Activity</b><div class="log" id="bugLog" style="margin-top:6px">${(v.log || []).length ? v.log.map((l) => `<div class="ln${/✖|⚠/.test(l) ? ' err' : /✔/.test(l) ? ' ok' : ''}">${esc(l)}</div>`).join('') : '<span class="muted">Nothing yet.</span>'}</div></div></div>`;
+      <div><b>Activity</b><div class="log" id="bugLog" style="margin-top:6px">${(v.log || []).length ? v.log.map((l) => `<div class="ln${/✖|⚠/.test(l) ? ' err' : /✔/.test(l) ? ' ok' : ''}">${esc(activityText(l))}</div>`).join('') : '<span class="muted">Nothing yet.</span>'}</div></div></div>`;
   wireRun(v);
 }
 function bugCard(d, v) {
@@ -1492,12 +1513,11 @@ function renderSetup() {
     ${step('claude', 'Claude', `<p class="muted" style="margin-top:0">Background steps use your Claude Code login. Manage it on the <a href="#/projects">Projects</a> page.</p>
       <form id="setForm" class="formgrid">
       
-      <label class="f">Budget per step (USD)<input type="number" step="0.5" min="0.5" max="100" name="maxBudgetUsd" value="${esc(st.maxBudgetUsd)}"></label>
       <label class="f">Default target URL<input type="url" name="targetUrl" value="${esc(st.targetUrl)}" placeholder="${esc(s.portalUrl || 'https://your-app.example.com')}"></label>
       <label class="f">Default run mode<select name="runMode"><option value="efficient" ${st.runMode === 'efficient' ? 'selected' : ''}>One session per test case</option><option value="single" ${!['efficient', 'parallel'].includes(st.runMode) ? 'selected' : ''}>One session per spec (recommended)</option><option value="parallel" ${st.runMode === 'parallel' ? 'selected' : ''}>Parallel — one browser per spec (uses more quota)</option></select></label>
       <div><button class="btn">Save</button></div></form>
       <h2 style="margin:18px 0 6px">Model for each step</h2>
-      <p class="muted" style="margin:0 0 8px;font-size:12.5px">Stronger models think better and cost more of your quota. The defaults put the strongest model on gap review and design checks, and the cheapest on bug drafts.</p>
+      <p class="muted" style="margin:0 0 8px;font-size:12.5px">Choose the model and reasoning effort for each step.</p>
       <form id="modelsForm"><div class="table-scroll"><table><thead><tr><th>Step</th><th>Model</th><th>Effort</th></tr></thead><tbody>${Object.entries(OV.phases).map(([k, ph]) => {
         const cur = (st.models || {})[k] || {};
         const opts = [...new Set([...OV.modelChoices, cur.model].filter(Boolean))];

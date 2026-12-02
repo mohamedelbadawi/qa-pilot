@@ -232,7 +232,6 @@ function createHub({ projectRoot = null, port = 7380, token = crypto.randomBytes
       key: s.key, title: s.title, url: s.url, epic: s.epic, updatedAt: s.updatedAt, suiteOnly: s.suiteOnly || null, charterOnly: !!s.charterOnly,
       stages: Object.fromEntries(STAGES.map((n) => [n, s.stages[n].status])),
       running: c.pipeline.jobs.has(s.key) ? c.pipeline.jobs.get(s.key).stage : null,
-      cost: STAGES.reduce((a, n) => a + (Number(s.stages[n].costUsd) || 0), 0),
       gaps: s.stages.gaps.count || 0, cases: s.stages.cases.count || 0, created: s.stages.create.created || 0,
       lastRun: s.stages.run.summary || null, lastRunDir: s.stages.run.runDir || null,
     }));

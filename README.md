@@ -11,8 +11,8 @@ Open it with `/agentex:hub` in Claude Code, from a terminal (`node <plugin>/scri
 | Page | What you do there |
 |---|---|
 | **Projects** | See every QA project on this computer; **create a new one** (folder, git, starter files) or add an existing folder. Sign in to Claude with your plan, test the connection, update QA Pilot, add a desktop launcher. |
-| **Setup** (per project) | Step by step: create project files · project settings (app URL, Jira site and project, link types) · **secrets** typed into a write-only form that saves to `.env` and only ever shows "set" · **Test Jira connection** · install the test browser · apply recommended Claude Code permissions · model and budget · migrate after an update. |
-| **Stories** | Search Jira, add a story, and take it through Context → Gap review → Your answers → Test cases → Pick & validate → Create on Jira → Spec → Execute, with live logs and cost. |
+| **Setup** (per project) | Step by step: create project files · project settings (app URL, Jira site and project, link types) · **secrets** typed into a write-only form that saves to `.env` and only ever shows "set" · **Test Jira connection** · install the test browser · apply recommended Claude Code permissions · model settings · migrate after an update. |
+| **Stories** | Search Jira, add a story, and take it through Context → Gap review → Your answers → Test cases → Pick & validate → Create on Jira → Spec → Execute, with live logs and token usage. |
 | **Test runs** | Pass-rate trend, unstable (flip-flopping) scenarios, every run with its report. Open a run to **re-run only its failures** or **file its defects on Jira**: Claude drafts the bugs, you edit them, a dry run shows the exact writes, and nothing is filed before **Approve and file**. |
 | **Suites** | Run any `test/` folder with one click. |
 
@@ -42,7 +42,7 @@ Needs a `jira` block in `config/project.json` and `JIRA_EMAIL` + `JIRA_API_TOKEN
 
 **Agentic QA for Claude Code — an agent plans, runs, and reports your tests so you don't click through them by hand.**
 
-[![Version](https://img.shields.io/badge/version-0.37.1-blue.svg)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.38.0-blue.svg)](./CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](./LICENSE)
 [![Claude Code Plugin](https://img.shields.io/badge/Claude%20Code-Plugin-8A2BE2.svg)](https://docs.anthropic.com/en/docs/claude-code)
 [![Playwright](https://img.shields.io/badge/Playwright-CLI-2EAD33.svg?logo=playwright&logoColor=white)](https://www.npmjs.com/package/@playwright/cli)

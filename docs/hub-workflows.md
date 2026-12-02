@@ -20,7 +20,7 @@ The **Suites** page still runs folders under `test/`. It also has named **smoke*
 
 Review the selected cases before approving a Jira create. If a case was created but its story link failed, use **Retry link** on its result row. The Hub checks the existing relationship before sending a link request.
 
-Run results group cases needing attention with their evidence. A targeted retest creates a separate run and includes the full chain for stateful cases. **Last comparable run** shows available historical measurements for matching settings and scope.
+Run results group cases needing attention with their evidence. A targeted retest creates a separate run and includes the full chain for stateful cases. **Last comparable run** shows available previously recorded tokens and duration for matching settings and scope.
 
 ## Ad hoc and exploratory testing
 
@@ -34,4 +34,4 @@ The optional **Mobile simulator** setup card stores an Android or iOS target in 
 
 Advanced project settings accept frontend and backend developer emails. Bug drafts use structured defect evidence, then make a conservative layer and owner recommendation. Unclear findings remain `unknown`; the reviewer can change the assignee before the Jira dry run.
 
-The Hub records prompt character count, model, token usage, tool calls, duration, and cost where Claude reports them. Compare these per accepted case and per reproducible defect across similar stories; cache-read tokens are reported separately from fresh input and cache writes.
+Open **Test runs** to see each run’s execution tokens. A run’s total includes new input, cache reads, cache writes and output. Open a run for the breakdown and a link to the previous completed run with the same case content, environment and target. The comparison shows the token difference and percentage, including when execution modes differ. A first run establishes the baseline. Runs without usage telemetry display **Usage unavailable**.
