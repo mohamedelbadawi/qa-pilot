@@ -293,9 +293,17 @@ function createAdapter({ cwd = process.cwd(), fetch: fetchImpl, timeoutMs = DEFA
   function loadIssueTypes() {
     if (!issueTypesPromise) {
       issueTypesPromise = (async () => {
-        const res = await request('listIssueTypes', 'GET', api(`issue/createmeta/${projSeg}/issuetypes?maxResults=${META_PAGE_SIZE}`));
-        const list = (res && (res.issueTypes || res.values)) || [];
-        return list.map((t) => ({ id: String(t.id), name: t.name, subtask: Boolean(t.subtask) }));
+        const out = [];
+        for (let page = 0; page < META_MAX_PAGES; page++) {
+          const startAt = out.length;
+          const query = `maxResults=${META_PAGE_SIZE}${startAt ? `&startAt=${startAt}` : ''}`;
+          const res = await request('listIssueTypes', 'GET', api(`issue/createmeta/${projSeg}/issuetypes?${query}`));
+          const batch = (res && (res.issueTypes || res.values)) || [];
+          out.push(...batch.map((t) => ({ id: String(t.id), name: t.name, subtask: Boolean(t.subtask) })));
+          if (!batch.length || (res && res.isLast === true) || (res && typeof res.total === 'number' ? out.length >= res.total : !res || res.isLast !== false)) return out;
+        }
+        throw new TrackerError({ op: 'listIssueTypes', url: api(`issue/createmeta/${projSeg}/issuetypes`),
+          serverMessage: `more than ${META_MAX_PAGES} pages of work item types — stopping rather than showing an incomplete list` });
       })();
       // A failed load must not poison the memo for the next call.
       issueTypesPromise.catch(() => { issueTypesPromise = null; });
@@ -420,6 +428,13 @@ function createAdapter({ cwd = process.cwd(), fetch: fetchImpl, timeoutMs = DEFA
     // per run; the result is carried into plans and shown on the screen.
     async findUser(query) {
       const res = await request('findUser', 'GET', api(`user/search?query=${encodeURIComponent(query)}`));
+      return Array.isArray(res) ? res : [];
+    },
+
+    async listAssignableUsers(accountId) {
+      const params = new URLSearchParams({ projectKeyOrId: cfg.project, maxResults: '1000' });
+      if (accountId) params.set('accountId', accountId);
+      const res = await request('listAssignableUsers', 'GET', api(`user/assignable/search?${params}`));
       return Array.isArray(res) ? res : [];
     },
 
