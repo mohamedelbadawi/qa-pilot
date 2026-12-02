@@ -243,6 +243,12 @@ async function runJiraBug(adapter, spec, args, cwd) {
   let cacheInfo = null; let fieldMap = {};
   try {
     cacheInfo = await fieldCache.ensure(cwd, adapter, { types: ['Bug'], refresh: Boolean(args['refresh-fields']) });
+    // A valid on-disk cache can still predate a Jira screen or priority change.
+    // Recheck a failed priority against current create metadata before blocking.
+    if (!cacheInfo.rebuilt && fieldCache.validateValues(cacheInfo.cache, 'Bug',
+      [{ field: 'priority', value: spec.priority }]).some((r) => !r.ok)) {
+      cacheInfo = await fieldCache.ensure(cwd, adapter, { types: ['Bug'], refresh: true });
+    }
     fieldMap = (cacheInfo.cache.types.Bug && cacheInfo.cache.types.Bug.fields) || {};
   } catch (e) {
     blocked.push({ reason: 'field-cache-failed', message: `field metadata could not be read: ${e.message}` });

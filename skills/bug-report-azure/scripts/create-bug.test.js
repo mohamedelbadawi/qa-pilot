@@ -557,6 +557,23 @@ const isWrite = (c) =>
     assert.deepStrictEqual(b.allowedValues, ['Highest', 'High', 'Medium', 'Low']);
   });
 
+  await test('jira: a stale Bug field cache is refreshed before rejecting an available priority', async () => {
+    const dir = jproj();
+    const spec = jSpecFile(dir);
+    const withoutPriority = { total: 4, fields: J_BUG_META.fields.filter((x) => x.fieldId !== 'priority') };
+    const first = await run(['--spec', spec], { cwd: dir, fetch: fakeFetch(jRoutes([
+      { match: '/issue/createmeta/PROJ/issuetypes/10003', json: withoutPriority },
+    ])) });
+    assert.strictEqual(first.code, 2);
+    assert.ok(first.out.blocked.some((b) => b.field === 'priority'));
+
+    const live = fakeFetch(jRoutes());
+    const second = await run(['--spec', spec], { cwd: dir, fetch: live });
+    assert.strictEqual(second.code, 0, JSON.stringify(second.out));
+    assert.deepStrictEqual(second.out.plan[0].request.body.fields.priority, { name: 'High' });
+    assert.ok(live.calls.some((c) => c.url.includes('/issue/createmeta/PROJ/issuetypes/10003')));
+  });
+
   await test('jira: no link type in spec/config → blocked with the LIVE options, Relates recommended — never invented', async () => {
     const dir = jproj({ jira: { bugLinkType: undefined } });
     const { code, out } = await run(['--spec', jSpecFile(dir)], { cwd: dir, fetch: fakeFetch(jRoutes()) });
