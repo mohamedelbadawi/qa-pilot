@@ -9,7 +9,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { spawn: nodeSpawn } = require('node:child_process');
+const { spawn: nodeSpawn, spawnSync } = require('node:child_process');
 const { childEnv } = require('./claude_runner.js');
 
 const PLUGIN_ROOT = path.resolve(__dirname, '..', '..', '..');
@@ -105,7 +105,8 @@ function readQuickSettings(root) {
   return {
     name: cfg.name || '', defaultEnvironment: env, portalUrl: envFile.portalUrl || '',
     loginMode: (cfg.login && cfg.login.mode) || 'session',
-    jira: { site: j.site || '', project: j.project || '', storyType: j.storyType || '', acceptanceCriteriaField: j.acceptanceCriteriaField || '', assignee: j.assignee || '', bugLinkType: j.bugLinkType || '' },
+    mobile: envFile.mobile || {},
+    jira: { site: j.site || '', project: j.project || '', storyType: j.storyType || '', acceptanceCriteriaField: j.acceptanceCriteriaField || '', assignee: j.assignee || '', bugLinkType: j.bugLinkType || '', developers: { frontend: (j.developers && j.developers.frontend) || '', backend: (j.developers && j.developers.backend) || '' } },
     hasAzure: !!(cfg.azure && Object.keys(cfg.azure).length),
   };
 }
@@ -128,14 +129,53 @@ function saveQuickSettings(root, s = {}) {
       const v = clean(s.jira[k]);
       if (v) j[k] = k === 'project' ? v.toUpperCase() : v; else delete j[k];
     }
+    if (s.jira.developers) {
+      const developers = { ...(j.developers || {}) };
+      for (const layer of ['frontend', 'backend']) {
+        if (s.jira.developers[layer] === undefined) continue;
+        const email = clean(s.jira.developers[layer]);
+        if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw err(400, `${layer} developer must be an email address`);
+        if (email) developers[layer] = email; else delete developers[layer];
+      }
+      if (Object.keys(developers).length) j.developers = developers; else delete j.developers;
+    }
     if (Object.keys(j).length) cfg.jira = j; else delete cfg.jira;
   }
   writeJson(cfgFile, cfg);
   const envFile = path.join(root, 'environments', `${env}.json`);
   const envCfg = readJson(envFile) || {};
   if (s.portalUrl !== undefined) envCfg.portalUrl = clean(s.portalUrl, 500);
+  if (s.mobile && typeof s.mobile === 'object') {
+    const m = s.mobile;
+    const platformName = clean(m.platformName, 20);
+    if (platformName && !['Android', 'iOS'].includes(platformName)) throw err(400, 'mobile platform must be Android or iOS');
+    const app = clean(m.app, 500);
+    if (app && !path.isAbsolute(app)) throw err(400, 'mobile app path must be absolute');
+    if (platformName && !clean(m.deviceName, 100)) throw err(400, 'mobile device name is required');
+    if (platformName) envCfg.mobile = { ...(envCfg.mobile || {}), platformName,
+      automationName: platformName === 'iOS' ? 'XCUITest' : 'UiAutomator2',
+      ...(app ? { app } : {}), deviceName: clean(m.deviceName, 100),
+      ...(clean(m.bundleId, 150) ? { bundleId: clean(m.bundleId, 150) } : {}),
+      ...(clean(m.appPackage, 150) ? { appPackage: clean(m.appPackage, 150) } : {}),
+      ...(clean(m.appActivity, 150) ? { appActivity: clean(m.appActivity, 150) } : {}),
+    };
+    else delete envCfg.mobile;
+  }
   writeJson(envFile, envCfg);
   return readQuickSettings(root);
+}
+
+function mobilePreflight(root) {
+  const quick = readQuickSettings(root);
+  const r = spawnSync(process.execPath, [path.join(PLUGIN_ROOT, 'skills', 'mobile-testing', 'scripts', 'preflight.js')], { cwd: root, encoding: 'utf8', timeout: 65000 });
+  let tools = {};
+  try { tools = JSON.parse(String(r.stdout || '').trim().split('\n').pop()); } catch { /* missing tool output */ }
+  const mobile = quick.mobile;
+  const platform = mobile.platformName;
+  const app = mobile.app;
+  const appReady = !!(app && fs.existsSync(app)) || !!(platform === 'iOS' ? mobile.bundleId : mobile.appPackage && mobile.appActivity);
+  return { environment: quick.defaultEnvironment, mobile, tools, ready: !!(platform && mobile.deviceName && appReady && tools.appium?.ok && (platform === 'iOS' ? tools.xcrun?.ok : tools.adb?.ok)),
+    missing: [!platform && 'mobile platform', !mobile.deviceName && 'device name', !appReady && 'app build or installed-app identifier', !tools.appium?.ok && 'Appium', platform === 'iOS' && !tools.xcrun?.ok && 'iOS Simulator', platform === 'Android' && !tools.adb?.ok && 'Android SDK'].filter(Boolean) };
 }
 
 // Merge the plugin's recommended permissions into <project>/.claude/settings.json.
@@ -315,6 +355,6 @@ function setupTaskSteps(name, root, { npm = process.platform === 'win32' ? 'npm.
 }
 
 module.exports = {
-  setupStatus, listSecrets, setSecret, readQuickSettings, saveQuickSettings, applyPermissions, testJira,
+  setupStatus, listSecrets, setSecret, readQuickSettings, saveQuickSettings, mobilePreflight, applyPermissions, testJira,
   claudeStatus, createTasks, setupTaskSteps, referencedSecrets, ensurePlaywrightWorkspace, PLUGIN_ROOT,
 };
