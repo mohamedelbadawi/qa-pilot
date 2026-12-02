@@ -77,7 +77,8 @@ scripts build a per-project metadata cache on first use —
 `.agentex/cache/tracker-fields-ado.json` on ADO, `tracker-fields-jira.json` on Jira
 (gitignored; committing it is an explicit opt-in: add a `!.agentex/cache/` line to
 `.gitignore`) — and validate every supplied value against the **project's real values**
-before the gate. When the user asks to refresh (or the server rejects a value the cache
+before the gate. Jira Bug filing automatically rechecks current create metadata once
+when a cached priority is missing or invalid. When the user asks to refresh (or the server rejects a value the cache
 accepted), re-run the validating script with `--refresh-fields`; a stale-cache rejection
 comes back with the real current options and `cacheStale: true` — surface those options,
 never substitute a value silently.
