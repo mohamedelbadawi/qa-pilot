@@ -2,6 +2,10 @@
 
 All notable changes to AgenTeX are documented here.
 
+## [0.36.2] — 2026-12-02
+### Changed
+- Hub: "Create on Jira" now shows project work item types, Jira link types, and project-assignable users as dropdowns before the first dry run. Assignee defaults to Unassigned when no configured user matches; the dry run verifies a selected user is still assignable and allows an explicit Unassigned plan.
+
 ## [0.36.1] — 2026-12-02
 ### Changed
 - Refined the QA Pilot Hub with clearer page hierarchy, more visible actions and run controls, consistent inputs and focus states, and accessible navigation. On narrow screens, the navigation, story and run lists, suites, and setup forms now fit without page-wide horizontal overflow.

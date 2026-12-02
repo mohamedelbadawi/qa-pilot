@@ -490,7 +490,7 @@ function createPipeline({ store, emit = () => {}, claudeBin = 'claude', spawn, e
     },
 
     // ── 5. pick + dry run (script, zero writes) ────────────────────────────
-    async validate(key, { selected, artifactType, linkType, assignee, documentOnly } = {}) {
+    async validate(key, { selected, artifactType, linkType, assignee, assigneeAccountId, unassigned, documentOnly } = {}) {
       requireDone(key, 'cases');
       const st = store.getStory(key);
       const doc = store.readArtifact(key, 'cases');
@@ -498,7 +498,8 @@ function createPipeline({ store, emit = () => {}, claudeBin = 'claude', spawn, e
       const chosen = doc.cases.filter((c) => ids.includes(c.id));
       if (!chosen.length) throw httpError(400, 'pick at least one test case');
       store.resetFrom(key, 'select');
-      const selection = { ids: chosen.map((c) => c.id), artifactType: artifactType || null, linkType: linkType || null, assignee: assignee || null, documentOnly: !!documentOnly };
+      const selection = { ids: chosen.map((c) => c.id), artifactType: artifactType || null, linkType: linkType || null,
+        assignee: assignee || null, assigneeAccountId: assigneeAccountId || null, unassigned: unassigned === true, documentOnly: !!documentOnly };
       store.writeArtifact(key, 'selection', selection);
 
       if (documentOnly) {
@@ -513,6 +514,8 @@ function createPipeline({ store, emit = () => {}, claudeBin = 'claude', spawn, e
       const spec = {
         storyId: key,
         ...(assignee ? { assignee } : {}),
+        ...(assigneeAccountId ? { assigneeAccountId } : {}),
+        ...(unassigned === true ? { unassigned: true } : {}),
         ...(artifactType ? { artifactType } : {}),
         ...(linkType ? { linkType } : {}),
         cases: chosen.map((c) => ({ title: c.title, steps: c.steps })),
