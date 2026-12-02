@@ -278,10 +278,13 @@ async function act(fn, okMsg) {
 
 // ── live updates ───────────────────────────────────────────────────────────
 let refreshTimer = null;
+let fallbackTimer = null;
+let refreshing = false;
+let refreshAgain = false;
 function connect() {
   const es = new EventSource(`/api/events?t=${TOKEN}`);
-  es.onopen = () => { document.getElementById('liveDot').className = 'dot live'; document.getElementById('liveTxt').textContent = 'live'; };
-  es.onerror = () => { document.getElementById('liveDot').className = 'dot off'; document.getElementById('liveTxt').textContent = 'reconnecting…'; };
+  es.onopen = () => { clearInterval(fallbackTimer); fallbackTimer = null; refresh(); document.getElementById('liveDot').className = 'dot live'; document.getElementById('liveTxt').textContent = 'live'; };
+  es.onerror = () => { if (!fallbackTimer) fallbackTimer = setInterval(refresh, 5000); document.getElementById('liveDot').className = 'dot off'; document.getElementById('liveTxt').textContent = 'reconnecting…'; };
   es.onmessage = (m) => {
     const ev = JSON.parse(m.data);
     if (ev.type === 'hello') return;
@@ -317,9 +320,12 @@ function route() {
   refresh();
 }
 window.addEventListener('hashchange', route);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
 
 function setProject(id) { JIRA_TEST = null; JIRA_CHOICES = null; PID = id; localStorage.setItem('qaPilotProject', id); OV = null; STORY = null; searchResults = null; }
 async function refresh() {
+  if (refreshing) { refreshAgain = true; return; }
+  refreshing = true;
   try {
     if (view.name === 'projects' || !PID) {
       PROJECTS = await api('/api/projects');
@@ -339,7 +345,7 @@ async function refresh() {
   } catch (e) {
     if (/unknown project/.test(e.message)) { PID = null; localStorage.removeItem('qaPilotProject'); location.hash = '#/projects'; return; }
     $app.innerHTML = `<div class="banner bad">${esc(e.message)}</div>`; return;
-  }
+  } finally { refreshing = false; if (refreshAgain) { refreshAgain = false; queueMicrotask(refresh); } }
   document.getElementById('projHead').hidden = false;
   document.getElementById('projTitle').textContent = OV.setup.projectName;
   const waiting = OV.stories.filter((s) => Object.values(s.stages).includes('waiting')).length;
@@ -351,6 +357,15 @@ function render() {
   // Never rebuild the page under the user's cursor: wait until they leave the field.
   const a = document.activeElement;
   if (a && $app.contains(a) && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) && a.type !== 'radio' && a.type !== 'checkbox') {
+    if (view.name === 'story' && STORY) {
+      const stage = selStage || currentStage(STORY);
+      document.querySelectorAll('.stepper .step').forEach((el, i) => {
+        const name = OV.stages[i];
+        const status = STORY.stages[name].status;
+        el.className = `step ${status} ${name === stage ? 'sel' : ''}`;
+        const n = el.querySelector('.n'); if (n) n.textContent = `${i + 1} · ${STATUS_TXT[status]}`;
+      });
+    }
     if (!renderPending) { renderPending = true; a.addEventListener('blur', () => { renderPending = false; setTimeout(render, 0); }, { once: true }); }
     return;
   }
@@ -614,7 +629,7 @@ function casesPanel(s, stage) {
   </div>
   <div class="card" style="margin-top:14px"><div class="row spread"><div><h2>Independent UAT check</h2><p class="muted">Review the story as a user journey and compare it with these cases. This optional check uses the case-design model once.</p></div><button class="btn small" id="uatBtn" ${STORY.running ? 'disabled' : ''}>${s.uat && s.uat.status === 'done' ? 'Review again' : s.uat && s.uat.status === 'running' ? 'Reviewing…' : 'Check UAT journeys'}</button></div>
     ${s.uat && s.uat.status === 'failed' ? `<div class="banner warn">${esc(s.uat.error || 'UAT review returned no journeys')}</div>` : ''}
-    ${s.uat && s.uat.status === 'done' ? s.uat.journeys.map((j) => `<div class="tcrow"><b>${esc(j.title)}</b> · ${esc(j.persona)} <span class="muted">${esc(j.outcome)}</span><div class="muted">${j.coveredBy.length ? `Covered by case ${j.coveredBy.map((n) => `#${n}`).join(', ')}` : 'No existing case covers the whole journey'}</div>${j.coveredBy.length ? '' : `<button class="btn small" data-add-uat="${j.id}">Add as a test case</button>`}</div>`).join('') : ''}</div>
+    ${s.uat && s.uat.status === 'done' ? s.uat.journeys.map((j) => `<div class="tcrow"><b>${esc(j.title)}</b> · ${esc(j.persona)} <span class="muted">${esc(j.outcome)}</span><div class="muted">${j.addedCaseId ? `Added as test case #${j.addedCaseId}` : j.coveredBy.length ? `Covered by case ${j.coveredBy.map((n) => `#${n}`).join(', ')}` : 'No existing case covers the whole journey'}</div>${j.coveredBy.length ? '' : `<button class="btn small" data-add-uat="${j.id}">Add as a test case</button>`}</div>`).join('') : ''}</div>
   <div class="card" style="margin-top:14px"><h2>Create on Jira</h2>
     <p class="muted">Jira has no native Test Case type. Choose a work item type from this project and how to link each case to ${esc(s.key)}. Validating is a dry run: nothing is written.</p>
     ${choiceError ? `<div class="banner warn">Some Jira choices could not be loaded: ${esc(choiceError)} <button class="btn small" id="retryJiraChoices">Retry</button></div>` : ''}
@@ -673,27 +688,44 @@ async function editCase(id) {
   await act(() => api(`/api/stories/${encodeURIComponent(STORY.key)}/cases/${id}`, { method: 'PUT', body: { steps } }), `Case #${id} updated`);
 }
 
+function groupCaseWrites(entries) {
+  const groups = [];
+  for (const entry of entries) {
+    let group = entry.caseIndex == null ? (entry.step === 'link-artifact' ? groups.at(-1) : null) : groups.find((g) => g.caseIndex === entry.caseIndex);
+    if (!group) { group = { caseIndex: entry.caseIndex ?? groups.length, title: entry.title || '', writes: [] }; groups.push(group); }
+    group.writes.push(entry);
+  }
+  return groups;
+}
 function createPanel(s) {
   const plan = s.plan;
   const cr = s.created;
   if (s.stages.create.status === 'skipped') return '<div class="card"><h2>Create on Jira</h2><p>Skipped — document only. Nothing was written to Jira.</p><button class="btn primary" onclick="selStage=\'spec\';render()">Continue to Spec →</button></div>';
   if (cr && cr.ledger) {
     const made = (cr.created || {}).testCases || [];
+    const groups = groupCaseWrites(cr.ledger);
     return `<div class="card"><h2>Created on Jira</h2>${cr.ok ? `<div class="banner ok">${made.length} test cases created and linked to ${esc(s.key)}.</div>` : `<div class="banner bad">Not everything was written. ${esc((cr.error || {}).message || '')}</div>`}
-      <table><thead><tr><th>Write</th><th>Status</th><th>Result</th></tr></thead><tbody>${cr.ledger.map((l) => `<tr><td>${esc(l.describe || l.step)}</td><td><span class="pill ${l.status === 'done' ? 'done' : 'failed'}">${esc(l.status)}</span></td><td class="mono">${l.url ? `<a href="${esc(l.url)}" target="_blank" rel="noreferrer">${esc(l.id)}</a>` : esc(l.id || l.reason || '')}</td></tr>`).join('')}</tbody></table>
-      ${made.length ? `<p>${made.map((m) => `<a href="${esc(m.url)}" target="_blank" rel="noreferrer" class="mono">${esc(m.id)}</a>`).join(' · ')}</p>` : ''}
+      <div class="table-scroll"><table><thead><tr><th>Test case</th><th>Status</th><th>Jira issue</th></tr></thead><tbody>${groups.map((g, i) => {
+        const create = g.writes.find((w) => w.step === 'create-artifact');
+        const link = g.writes.find((w) => w.step === 'link-artifact');
+        const issue = made.find((m) => m.title === g.title) || made[i];
+        const status = create?.status !== 'done' ? (create?.status === 'failed' ? 'Create failed' : 'Not attempted') : link?.status === 'failed' ? 'Created, link failed' : link?.status === 'not-attempted' ? 'Created, link pending' : link ? 'Created & linked' : 'Created as sub-task';
+        return `<tr><td><b>${esc(g.title || issue?.title || `Case ${i + 1}`)}</b><div class="muted">${g.writes.map((w) => `${esc(w.step === 'link-artifact' ? 'Link' : 'Create')}: ${esc(w.status)}${w.reason ? ` · ${esc(w.reason)}` : ''}`).join(' · ')}</div></td><td><span class="pill ${status.includes('failed') ? 'failed' : status.includes('pending') ? 'waiting' : 'done'}">${esc(status)}</span></td><td class="mono">${issue ? `<a href="${esc(issue.url)}" target="_blank" rel="noreferrer">${esc(issue.id)}</a>` : '—'}</td></tr>`;
+      }).join('')}</tbody></table></div>
       <button class="btn primary" onclick="selStage='spec';render()">Continue to Spec →</button></div>`;
   }
   if (!plan || !plan.ok || plan.documentOnly) return '<div class="card"><p class="muted">Pick the cases and validate them first.</p></div>';
   const writes = plan.out.plan || [];
+  const groups = groupCaseWrites(writes);
   const v = plan.out.validation || {};
   return `<div class="card"><h2>Approve the Jira write plan</h2>
-    <div class="banner info"><b>Nothing has been written yet.</b> Approving runs exactly these ${writes.length} writes on ${esc(OV.setup.jira.site || 'Jira')}.</div>
+    <div class="banner info"><b>Nothing has been written yet.</b> ${groups.length} test cases will be created on ${esc(OV.setup.jira.site || 'Jira')} (${writes.length} Jira writes, including links).</div>
     ${v.assignee ? `<p>Assignee: <b>${esc(typeof v.assignee === 'string' ? v.assignee : v.assignee.email || '')}</b></p>` : ''}
-    <table><thead><tr><th>#</th><th>Action</th><th>Test case</th></tr></thead><tbody>${writes.map((w, i) => {
+    <table><thead><tr><th>#</th><th>Action</th><th>Test case</th></tr></thead><tbody>${groups.map((g, i) => {
       const sel = s.selection || {};
-      const what = w.step === 'create-artifact' ? `Create a <b>${esc(sel.artifactType || 'issue')}</b>` : w.step === 'link-artifact' ? `Link it to <b>${esc(s.key)}</b> (${esc(sel.linkType || 'link')})` : esc(w.step);
-      return `<tr><td>${i + 1}</td><td>${what}<div class="mono muted" style="font-size:11px">${esc(w.describe)}</div></td><td>${esc((w.title || '').split('||').pop().trim())}</td></tr>`;
+      const linked = g.writes.some((w) => w.step === 'link-artifact');
+      const what = `Create a <b>${esc(sel.artifactType || 'issue')}</b>${linked ? ` and link to <b>${esc(s.key)}</b> (${esc(sel.linkType || 'link')})` : ` under <b>${esc(s.key)}</b>`}`;
+      return `<tr><td>${i + 1}</td><td>${what}<details><summary class="muted">${g.writes.length} Jira ${plural(g.writes.length, 'write')}</summary><div class="mono muted" style="font-size:11px">${g.writes.map((w) => esc(w.describe)).join('<br>')}</div></details></td><td>${esc((g.title || '').split('||').pop().trim())}</td></tr>`;
     }).join('')}</tbody></table>
     <div class="row" style="margin-top:14px"><button class="btn primary" id="approveBtn" ${s.running ? 'disabled' : ''}>Approve and create on Jira</button><button class="btn" onclick="selStage='select';render()">Change the pick</button></div></div>`;
 }
@@ -749,7 +781,12 @@ function wireStage(stage, s) {
   const val = document.getElementById('valBtn');
   const uat = document.getElementById('uatBtn');
   if (uat) uat.onclick = () => act(() => api(`/api/stories/${encodeURIComponent(s.key)}/uat`, { method: 'POST' }), 'UAT review started');
-  document.querySelectorAll('[data-add-uat]').forEach((b) => { b.onclick = () => act(() => api(`/api/stories/${encodeURIComponent(s.key)}/uat/add`, { method: 'POST', body: { id: Number(b.dataset.addUat) } }), 'UAT case added'); });
+  document.querySelectorAll('[data-add-uat]').forEach((b) => { b.onclick = async () => {
+    b.disabled = true;
+    const added = await act(() => api(`/api/stories/${encodeURIComponent(s.key)}/uat/add`, { method: 'POST', body: { id: Number(b.dataset.addUat) } }), 'UAT case added');
+    if (added) { draft.pick ||= new Set(); draft.pick.add(added.id); render(); }
+    else b.disabled = false;
+  }; });
   if (val) val.onclick = async () => {
     const j = readJira();
     const r = await act(() => api(`/api/stories/${encodeURIComponent(s.key)}/validate`, { method: 'POST', body: { selected: [...draft.pick], ...j } }));
