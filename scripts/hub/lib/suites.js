@@ -74,4 +74,18 @@ function selection(root, name) {
   return bySpec;
 }
 
-module.exports = { NAMES, catalog, read, save, selection };
+function retryPlan(root, summary) {
+  const failures = (summary.testCases || []).filter((t) => t.status === 'failed');
+  if (!failures.length) return { failed: 0, cases: [], unresolved: [] };
+  const rows = catalog(root);
+  const matched = failures.map((t) => live.recordedScenario(rows, t));
+  const ids = new Set(matched.filter(Boolean).map((r) => r.id));
+  const chains = new Set(matched.filter((r) => r?.stateful).map((r) => r.spec));
+  return {
+    failed: failures.length,
+    cases: rows.filter((r) => ids.has(r.id) || chains.has(r.spec)),
+    unresolved: failures.filter((_, i) => !matched[i]).map((t) => ({ name: t.name, spec: t.spec })),
+  };
+}
+
+module.exports = { NAMES, catalog, read, save, selection, retryPlan };

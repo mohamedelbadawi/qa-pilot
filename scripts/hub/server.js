@@ -20,7 +20,7 @@ const crypto = require('node:crypto');
 const { execSync } = require('node:child_process');
 
 const { createStore, normalizeKey, STAGES, STAGE_LABELS, PHASES, MODEL_CHOICES, EFFORTS } = require('./lib/store.js');
-const { createPipeline, listRuns, listSuites, PLUGIN_ROOT } = require('./lib/stages.js');
+const { createPipeline, comparableRuns, listRuns, listSuites, PLUGIN_ROOT } = require('./lib/stages.js');
 const { runClaude } = require('./lib/claude_runner.js');
 const { createRegistry } = require('./lib/registry.js');
 const setup = require('./lib/setup.js');
@@ -149,7 +149,9 @@ function createHub({ projectRoot = null, port = 7380, token = crypto.randomBytes
     if (issueTypes.error) throw new Error(`work item types could not be loaded: ${issueTypes.error}`);
     const linkTypes = links.value || [];
     const users = assignable.value || [];
+    const bugFields = issueTypes.value.some((type) => type.name === 'Bug') ? await adapter.listFields('Bug').catch(() => []) : [];
     return {
+      bugPriorities: bugFields.find((field) => field.referenceName === 'priority')?.allowedValues || [],
       issueTypes: issueTypes.value,
       linkTypes: linkTypes.map((x) => ({ name: x.name })),
       assignees: users.filter((x) => x.accountId).map((x) => ({ accountId: x.accountId, displayName: x.displayName || x.accountId, emailAddress: x.emailAddress || '' })),
@@ -210,17 +212,23 @@ function createHub({ projectRoot = null, port = 7380, token = crypto.randomBytes
       const finished = rs.status === 'done' || rs.status === 'failed';
       const runFolder = runDir || (L.runDir || null);
       liveView = liveLib.buildLive({ L, progress: art('progress'), summary, finished, filed: runDir ? c.bugs.filedByDefect(path.basename(runDir)) : [], runDir: runFolder, shots: liveLib.screenshotsIn(c.root, runFolder) });
-      if (liveView) liveView.runId = runDir ? path.basename(runDir) : null;
+      if (liveView) {
+        liveView.runId = runDir ? path.basename(runDir) : null;
+        liveView.sourceRunId = L.sourceRunId || null;
+        liveView.retryCases = L.retryCases || [];
+      }
     }
     return {
-      ...st, live: liveView, running: c.pipeline.jobs.has(st.key) ? c.pipeline.jobs.get(st.key).stage : null,
+      ...st, live: liveView,
+      running: c.pipeline.jobs.has(st.key) ? c.pipeline.jobs.get(st.key).stage : null,
       context: art('context'), gaps: art('gaps'), answers: art('answers'), cases: art('cases'), uat: art('uat'), charter: art('charter'), exploration: art('exploration'),
       selection: art('selection'), plan: art('plan'), created: art('created'), logs,
     };
   }
 
-  function overview(c) {
-    const stories = c.store.listStories().map((s) => ({
+  function overview(c, { includeSuiteComparisons, comparisonStory }) {
+    const allStories = c.store.listStories();
+    const stories = allStories.map((s) => ({
       key: s.key, title: s.title, url: s.url, epic: s.epic, updatedAt: s.updatedAt, suiteOnly: s.suiteOnly || null, charterOnly: !!s.charterOnly,
       stages: Object.fromEntries(STAGES.map((n) => [n, s.stages[n].status])),
       running: c.pipeline.jobs.has(s.key) ? c.pipeline.jobs.get(s.key).stage : null,
@@ -228,10 +236,20 @@ function createHub({ projectRoot = null, port = 7380, token = crypto.randomBytes
       gaps: s.stages.gaps.count || 0, cases: s.stages.cases.count || 0, created: s.stages.create.created || 0,
       lastRun: s.stages.run.summary || null, lastRunDir: s.stages.run.runDir || null,
     }));
+    const runs = listRuns(c.root);
+    const settings = c.store.settings();
+    const suites = listSuites(c.root);
+    const story = comparisonStory && allStories.find((s) => s.key === comparisonStory);
+    const active = story && c.pipeline.jobs.has(story.key);
+    const suite = story && !active && !story.charterOnly && !story.key.startsWith('RETRY-')
+      ? story.suiteOnly || (story.stages.spec.suite || '').replace(/\/$/, '') : null;
     return {
-      pid: c.pid, stages: STAGES, labels: STAGE_LABELS, stories, runs: listRuns(c.root), suites: listSuites(c.root),
+      pid: c.pid, stages: STAGES, labels: STAGE_LABELS, stories, runs, suites,
+      ...(includeSuiteComparisons ? { suiteComparisons: Object.fromEntries([...new Set([...suites.map((s) => s.name), ...savedSuites.NAMES])]
+        .map((name) => [name, comparableRuns(c.root, runs, name, settings)])) } : {}),
+      ...(suite ? { storyComparison: comparableRuns(c.root, runs, suite, settings) } : {}),
       savedSuites: savedSuites.read(c.root), caseCatalog: savedSuites.catalog(c.root),
-      settings: c.store.settings(), phases: PHASES, modelChoices: MODEL_CHOICES, efforts: EFFORTS,
+      settings, phases: PHASES, modelChoices: MODEL_CHOICES, efforts: EFFORTS,
       setup: setup.setupStatus(c.root, { claude: claudeCheck }), tasks: tasks.all(c.pid),
     };
   }
@@ -360,7 +378,10 @@ function createHub({ projectRoot = null, port = 7380, token = crypto.randomBytes
     const r = seg.slice(3); // route inside the project
     const R = (path0, method) => r[0] === path0 && m === method;
 
-    if (R('overview', 'GET')) return ok(overview(c));
+    if (R('overview', 'GET')) return ok(overview(c, {
+      includeSuiteComparisons: url.searchParams.get('comparisons') === 'suites',
+      comparisonStory: url.searchParams.get('comparisonStory'),
+    }));
     if (R('setup', 'GET')) return ok({ status: setup.setupStatus(c.root, { claude: claudeCheck }), quick: setup.readQuickSettings(c.root), secrets: setup.listSecrets(c.root), tasks: tasks.all(c.pid) });
     if (R('quick-settings', 'PUT')) { const q = setup.saveQuickSettings(c.root, body); emit({ type: 'setup', pid: c.pid }); return ok(q); }
     if (R('mobile', 'POST') && r[1] === 'preflight') return ok(setup.mobilePreflight(c.root));
@@ -393,23 +414,20 @@ function createHub({ projectRoot = null, port = 7380, token = crypto.randomBytes
 
     if (r[0] === 'runs' && r[1]) {
       const runId = r[1];
-      if (m === 'GET' && !r[2]) return ok(c.bugs.view(runId));
+      if (m === 'GET' && !r[2]) {
+        const v = c.bugs.view(runId);
+        return ok({ ...v, retry: savedSuites.retryPlan(c.root, v.summary) });
+      }
       if (m === 'POST' && r[2] === 'ad-hoc') return ok(c.pipeline.runCharter({ kind: 'ad-hoc', charter: body.charter, sourceRunId: runId }), 202);
       if (m === 'POST' && r[2] === 'rerun-failed') {
-        const v = c.bugs.view(runId);
-        const selected = (v.summary.testCases || []).filter((t) => ['failed', 'blocked', 'flaky'].includes(t.status) && t.spec);
-        const failed = [...new Set(selected.map((t) => t.spec))];
-        if (!failed.length) return ok({ error: 'this run has no failed specs to re-run' }, 409);
-        const suite = failed[0].split('/').slice(1, -1).join('/') || failed[0].split('/')[1];
-        const perSpec = new Map();
-        for (const t of selected) {
-          const n = /^\s*(\d+)[.)]/.exec(t.name || '');
-          if (!n) continue;
-          if (!perSpec.has(t.spec)) perSpec.set(t.spec, new Set());
-          perSpec.get(t.spec).add(Number(n[1]));
+        const { summary } = c.bugs.view(runId);
+        const retry = savedSuites.retryPlan(c.root, summary);
+        if (!retry.failed) return ok({ error: 'This run has no failed cases to retry.' }, 409);
+        if (retry.unresolved.length) return ok({ error: 'Some failed cases no longer match their specs. Open the original run to review them.' }, 409);
+        if (body.cases && JSON.stringify(body.cases) !== JSON.stringify(retry.cases.map((r) => r.id))) {
+          return ok({ error: 'The retry scope changed. Refresh the run before retrying.' }, 409);
         }
-        const stateful = savedSuites.catalog(c.root).some((row) => row.stateful && failed.includes(row.spec));
-        return ok(c.pipeline.runSuite(suite, { mode: body.mode, specs: failed, scenarioSelection: !stateful && perSpec.size === failed.length ? perSpec : null }), 202);
+        return ok(c.pipeline.retryRun(runId, retry.cases), 202);
       }
       if (r[2] === 'bugs') {
         if (m === 'POST' && r[3] === 'draft') return ok(c.bugs.draft(runId, body), 202);
@@ -441,6 +459,7 @@ function createHub({ projectRoot = null, port = 7380, token = crypto.randomBytes
         case 'uat': return r[3] === 'add' ? ok(c.pipeline.addUatCase(key, body.id)) : ok(c.pipeline.uat(key), 202);
         case 'validate': return ok(await c.pipeline.validate(key, body));
         case 'create': return ok(await c.pipeline.create(key, body));
+        case 'retry-case-link': return ok(await c.pipeline.retryCaseLink(key, body));
         case 'spec': return ok(c.pipeline.spec(key, body));
         case 'run': return ok(c.pipeline.run(key, body), 202);
         case 'cancel': return ok(c.pipeline.cancel(key));

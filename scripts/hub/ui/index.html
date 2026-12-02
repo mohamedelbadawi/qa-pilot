@@ -110,6 +110,8 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); }
 .suite-specs { display: flex; flex-wrap: wrap; gap: 6px 12px; min-width: 0; overflow-wrap: anywhere; }
 .suite-controls { display: flex; align-items: center; justify-content: flex-end; gap: 8px; min-width: 0; }
 .suite-controls select { max-width: 230px; }
+.suite-run-controls { min-width: 0; }
+.suite-run-controls [data-suite-comparison] { text-align: right; font-size: 12px; }
 .suite-picks { max-height: 300px; overflow-y: auto; }
 .suite-case { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: 9px; padding: 9px 2px; border-top: 1px solid var(--line); cursor: pointer; }
 .suite-case:first-child { border-top: 0; }
@@ -142,6 +144,7 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); }
 .case { border: 1px solid var(--line); border-radius: 9px; margin-bottom: 8px; background: var(--panel); }
 .case summary { list-style: none; cursor: pointer; padding: 10px 12px; display: flex; gap: 10px; align-items: center; }
 .case summary::-webkit-details-marker { display: none; }
+.f .field-error { color: var(--bad); font-weight: 600; }
 .case .body { padding: 0 12px 12px 44px; }
 .case ol { margin: 6px 0; padding-left: 18px; } .case li { margin: 3px 0; }
 .exp { color: var(--ok); }
@@ -163,7 +166,9 @@ label.f > span { order: 3; color: var(--muted); font-weight: 500; font-size: 12p
   .overview-kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .overview-kpis .kpi:last-child { grid-column: span 1; }
   .suite-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); }
-  .suite-controls { grid-column: 1 / -1; justify-content: flex-start; }
+  .suite-run-controls { grid-column: 1 / -1; }
+  .suite-run-controls [data-suite-comparison] { text-align: left; }
+  .suite-controls { justify-content: flex-start; }
 }
 @media (max-width: 760px) {
   body { display: block; }
@@ -199,6 +204,12 @@ label.f > span { order: 3; color: var(--muted); font-weight: 500; font-size: 12p
   .stories-table td:first-child::before, .runs-table td:first-child::before { display: none; }
   .runs-table td:last-child { grid-column: 1 / -1; text-align: left !important; }
   td.mono { white-space: normal; }
+}
+.case-actions { margin-top: 12px; }
+.case-actions .picked { flex: 0 0 auto; }
+@media (max-width: 760px) {
+  .case-actions { position: sticky; bottom: 0; z-index: 2; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px; padding-bottom: max(10px, env(safe-area-inset-bottom)); }
+  .case-actions .case-validate { flex: 1; }
 }
 @media (max-width: 520px) {
   h1 { font-size: 24px; }
@@ -246,7 +257,7 @@ let STORY = null;            // last story view
 let JIRA_CHOICES = null;     // project-scoped create choices
 let view = { name: 'overview' };
 let selStage = null;         // selected stage tab on the story page
-const draft = { answers: {}, pick: null, jira: {}, spec: null };
+const draft = { answers: {}, pick: null, caseView: 'cases', jira: {}, spec: null };
 
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fileUrl = (p) => `/files?pid=${encodeURIComponent(PID)}&p=${encodeURIComponent(p)}&t=${TOKEN}`;
@@ -281,10 +292,19 @@ let refreshTimer = null;
 let fallbackTimer = null;
 let refreshing = false;
 let refreshAgain = false;
+let runConnection = 'Connecting';
+function updateRunClock() {
+  for (const el of document.querySelectorAll('[data-run-start]')) {
+    const start = Date.parse(el.dataset.runStart);
+    if (Number.isFinite(start)) el.textContent = formatRunDuration(Math.max(0, Date.now() - start));
+  }
+  for (const el of document.querySelectorAll('[data-run-connection]')) el.textContent = runConnection;
+}
+setInterval(updateRunClock, 1000);
 function connect() {
   const es = new EventSource(`/api/events?t=${TOKEN}`);
-  es.onopen = () => { clearInterval(fallbackTimer); fallbackTimer = null; refresh(); document.getElementById('liveDot').className = 'dot live'; document.getElementById('liveTxt').textContent = 'live'; };
-  es.onerror = () => { if (!fallbackTimer) fallbackTimer = setInterval(refresh, 5000); document.getElementById('liveDot').className = 'dot off'; document.getElementById('liveTxt').textContent = 'reconnecting…'; };
+  es.onopen = () => { runConnection = 'Live updates connected'; updateRunClock(); clearInterval(fallbackTimer); fallbackTimer = null; refresh(); document.getElementById('liveDot').className = 'dot live'; document.getElementById('liveTxt').textContent = 'live'; };
+  es.onerror = () => { runConnection = 'Reconnecting · checking every 5 s'; updateRunClock(); if (!fallbackTimer) fallbackTimer = setInterval(refresh, 5000); document.getElementById('liveDot').className = 'dot off'; document.getElementById('liveTxt').textContent = 'reconnecting…'; };
   es.onmessage = (m) => {
     const ev = JSON.parse(m.data);
     if (ev.type === 'hello') return;
@@ -307,9 +327,13 @@ function route() {
   const [a, b] = parts;
   if (a === 'p' && b) { setProject(decodeURIComponent(b)); location.replace('#/' + parts.slice(2).join('/')); return; }
   if (!PID && a !== 'projects') { location.replace('#/projects'); return; }
-  if (a === 'run' && b) { view = { name: 'run', runId: decodeURIComponent(b) }; bugDraft = {}; }
-  else if (a === 'story' && b) { if (!view.key || view.key !== decodeURIComponent(b)) { selStage = null; Object.assign(draft, { answers: {}, pick: null, jira: {}, spec: null }); } view = { name: 'story', key: decodeURIComponent(b) }; }
-  else view = { name: a || 'overview' };
+  if (a !== 'data' || view.name !== 'data') fixtureDirty = false;
+  if (a === 'run' && b) { view = { name: 'run', runId: decodeURIComponent(b) }; bugDraft = {}; openBugDrafts = new Set(); }
+  else if (a === 'story' && b) { if (!view.key || view.key !== decodeURIComponent(b)) { selStage = null; Object.assign(draft, { answers: {}, pick: null, caseView: 'cases', jira: {}, spec: null }); } view = { name: 'story', key: decodeURIComponent(b) }; localStorage.setItem(lastStoryKey(), view.key); }
+  else if (a === 'setup') {
+    if (Object.hasOwn(SETUP_PATHS, b)) { localStorage.setItem(setupPathKey(), b); showAllSetup = false; }
+    view = { name: 'setup' };
+  } else view = { name: a || 'overview' };
   const navName = { story: 'stories', run: 'runs' }[view.name] || view.name;
   document.querySelectorAll('nav.side a').forEach((x) => {
     const current = x.dataset.nav === navName;
@@ -322,7 +346,7 @@ function route() {
 window.addEventListener('hashchange', route);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
 
-function setProject(id) { JIRA_TEST = null; JIRA_CHOICES = null; PID = id; localStorage.setItem('qaPilotProject', id); OV = null; STORY = null; searchResults = null; }
+function setProject(id) { showAllSetup = false; SETUP = null; MOBILE_CHECK = null; JIRA_TEST = null; JIRA_CHOICES = null; PID = id; localStorage.setItem('qaPilotProject', id); OV = null; STORY = null; searchResults = null; }
 async function refresh() {
   if (refreshing) { refreshAgain = true; return; }
   refreshing = true;
@@ -333,7 +357,9 @@ async function refresh() {
       document.getElementById('projHead').hidden = true;
       render(); return;
     }
-    OV = await api('/api/overview');
+    const comparisons = view.name === 'suites' ? '?comparisons=suites'
+      : view.name === 'story' ? `?comparisonStory=${encodeURIComponent(view.key)}` : '';
+    OV = await api(`/api/overview${comparisons}`);
     if (view.name === 'story') STORY = await api(`/api/stories/${encodeURIComponent(view.key)}`);
     if (view.name === 'story' && STORY.cases && !JIRA_CHOICES) {
       try { JIRA_CHOICES = await api('/api/jira/choices'); }
@@ -357,10 +383,14 @@ async function refresh() {
   render();
 }
 let renderPending = false;
+let renderedView = null;
+let fixtureDirty = false;
+let lastRunDetailsView = null;
 function render() {
   // Never rebuild the page under the user's cursor: wait until they leave the field.
   const a = document.activeElement;
-  if (a && $app.contains(a) && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) && a.type !== 'radio' && a.type !== 'checkbox') {
+  if (view === renderedView && view.name === 'data' && fixtureDirty) return;
+  if (view === renderedView && a && $app.contains(a) && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) && a.type !== 'radio' && a.type !== 'checkbox') {
     if (view.name === 'story' && STORY) {
       const stage = selStage || currentStage(STORY);
       document.querySelectorAll('.stepper .step').forEach((el, i) => {
@@ -373,8 +403,16 @@ function render() {
     if (!renderPending) { renderPending = true; a.addEventListener('blur', () => { renderPending = false; setTimeout(render, 0); }, { once: true }); }
     return;
   }
+  if (view.name !== 'projects' && !OV) return;
+  if (view.name === 'setup' && !SETUP) return;
+  const detailsView = `${PID}/${view.name}/${view.runId || view.key || ''}`;
+  const openRunDetails = lastRunDetailsView === detailsView
+    ? [...$app.querySelectorAll('[data-run-details][open]')].map((x) => x.dataset.runDetails) : [];
+  lastRunDetailsView = detailsView;
   const keepScroll = window.scrollY;
+  renderedView = view;
   ({ projects: renderProjects, overview: renderOverview, stories: renderStories, story: renderStory, runs: renderRuns, run: renderRun, suites: renderSuites, data: renderTestData, setup: renderSetup }[view.name] || renderOverview)();
+  for (const el of $app.querySelectorAll('[data-run-details]')) if (openRunDetails.includes(el.dataset.runDetails)) el.open = true;
   window.scrollTo(0, keepScroll);
 }
 
@@ -410,10 +448,14 @@ function renderOverview() {
   const runs = OV.runs.slice(0, 10);
   const pf = runs.reduce((a, r) => { const s = r.summary || {}; a.p += (s.passed || 0) + (s.flaky || 0); a.t += (s.passed || 0) + (s.flaky || 0) + (s.failed || 0); a.d += r.defects.length; return a; }, { p: 0, t: 0, d: 0 });
   const spend = OV.stories.reduce((a, s) => a + s.cost, 0);
-  const setupBad = !OV.setup.initialized || !OV.setup.jira.configured || !OV.setup.jira.token || !OV.setup.playwright;
+  const goal = localStorage.getItem(setupPathKey());
+  const continueSetup = Object.hasOwn(SETUP_PATHS, goal) ? setupReadiness(goal, OV.setup) : null;
+  const active = st.filter((story) => story.stages.run !== 'done');
+  const lastKey = localStorage.getItem(lastStoryKey());
+  const resume = active.find((story) => story.key === lastKey) || active.find((story) => waiting.includes(story)) || active[0];
   $app.innerHTML = `
     ${oldBanner()}<div class="page-header"><div><h1>Overview</h1><p class="sub">${esc(OV.setup.projectName)}<span class="project-path"> · <span class="mono">${esc(OV.setup.projectRoot)}</span></span></p></div><div class="page-actions"><a class="btn primary" href="#/stories">Add a story</a><a class="btn" href="#/suites">Run a suite</a></div></div>
-    ${setupBad ? `<div class="banner warn">Setup is incomplete — <a href="#/setup">finish setup</a> before running stories.</div>` : ''}
+    ${resume ? `<section class="card row spread" style="margin-bottom:14px"><div><h2 style="margin:0">Continue where you left off</h2><p style="margin:4px 0">${esc(resume.key)} · ${esc(resume.title || '')}</p>${nextAction(resume)}</div><a class="btn primary" href="#/story/${encodeURIComponent(resume.key)}">Continue story</a></section>` : continueSetup ? `<div class="card row spread" style="margin-bottom:14px"><div><h2 style="margin:0">Continue where you left off</h2><p class="muted" style="margin:4px 0 0">${esc(SETUP_PATHS[goal].label)} · ${esc(continueSetup.next?.label || 'Ready')}</p></div><a class="btn primary" href="${continueSetup.next ? '#/setup' : SETUP_PATHS[goal].href}">${continueSetup.next ? 'Continue setup' : SETUP_PATHS[goal].action}</a></div>` : setupPathsHtml('Choose what to do first')}
     ${waiting.length ? `<section class="card queue" aria-labelledby="queueTitle"><div class="row spread"><h2 id="queueTitle">Waiting for you</h2><span class="pill waiting">${waiting.length} to review</span></div>${waiting.map((s) => {
       const stg = OV.stages.find((x) => s.stages[x] === 'waiting');
       const what = { answers: 'Answer the gap questions', select: 'Pick test cases and validate', create: 'Approve the Jira write plan' }[stg] || OV.labels[stg];
@@ -482,7 +524,9 @@ function renderStory() {
       ${s.running ? `<button class="btn danger" onclick="act(()=>api('/api/stories/${encodeURIComponent(s.key)}/cancel',{method:'POST'}),'Cancelling…')">Stop ${esc(OV.labels[s.running])}</button>` : ''}</div>
     ${s.suiteOnly ? '' : `<div class="stepper">${OV.stages.map((st, i) => `<button class="step ${s.stages[st].status} ${st === stage ? 'sel' : ''}" onclick="selStage='${st}';render()"><div class="n">${i + 1} · ${esc(STATUS_TXT[s.stages[st].status])}</div><div class="t">${esc(OV.labels[st])}</div></button>`).join('')}</div>`}
     <div class="stage-body"><div>${stageError(s.stages[stage])}${stagePanel(stage, s)}</div>
-      <div><div class="row spread" style="margin-bottom:6px"><b>Activity · ${esc(OV.labels[stage])}</b><span class="muted" style="font-size:12px">${s.stages[stage].costUsd ? money(s.stages[stage].costUsd) : ''}</span></div><div class="log" id="log"></div></div></div>`;
+      ${stage === 'run'
+        ? '<div><details class="case" data-run-details="run-log"><summary>Run activity log</summary><div class="log" id="log"></div></details></div>'
+        : `<div><div class="row spread" style="margin-bottom:6px"><b>Activity · ${esc(OV.labels[stage])}</b><span class="muted" style="font-size:12px">${s.stages[stage].costUsd ? money(s.stages[stage].costUsd) : ''}</span></div><div class="log" id="log"></div></div>`}</div>`;
   const lg = document.getElementById('log');
   const lines = s.logs[stage] || [];
   lg.innerHTML = lines.length ? '' : '<span class="muted">Nothing yet.</span>';
@@ -570,16 +614,38 @@ function stagePanel(stage, s) {
       if (s.charterOnly) return `<div class="card"><h2>${esc(s.title)}</h2><p class="muted">${esc((s.charter && s.charter.charter) || 'Focused platform review')}</p><p>Status: <b>${esc(r.status)}</b>${r.error ? ` · ${esc(r.error)}` : ''}</p>
         ${r.runDir ? `<div class="row"><a class="btn small" href="${fileUrl(r.runDir + '/exploration.md')}" target="_blank">Exploration brief</a><a class="btn small" href="${fileUrl(r.runDir + '/report.md')}" target="_blank">Test report</a><a class="btn primary small" href="#/run/${encodeURIComponent(r.runDir.split('/').pop())}">Review findings and bugs</a></div>` : ''}</div>`;
       const suite = s.suiteOnly || (s.stages.spec.suite || '').replace(/\/$/, '');
-      return `<div class="card"><h2>Execute</h2><p class="muted">Claude runs <span class="mono">test/${esc(suite || '…')}</span> in a real browser with the test-execution skill, autonomously (no checkpoints), and writes the report, evidence and dashboard.</p>
+      const retrySource = s.live?.sourceRunId;
+      const mode = ['efficient', 'parallel'].includes(OV.settings.runMode) ? OV.settings.runMode : 'single';
+      return `<div class="card"><h2>${retrySource ? 'Retry failed cases' : 'Execute'}</h2>
+        ${retrySource ? `<p>${plural(s.live.retryCases.length, 'case')} in this retry · <a href="#/run/${encodeURIComponent(retrySource)}">Original run</a></p>` : `<p class="muted">Claude runs <span class="mono">test/${esc(suite || '…')}</span> in a real browser with the test-execution skill, autonomously (no checkpoints), and writes the report, evidence and dashboard.</p>
         <div class="row"><select id="runMode"><option value="efficient" ${OV.settings.runMode === 'efficient' ? 'selected' : ''}>One session per test case</option><option value="single" ${!['efficient', 'parallel'].includes(OV.settings.runMode) ? 'selected' : ''}>One session per spec (recommended)</option><option value="parallel" ${OV.settings.runMode === 'parallel' ? 'selected' : ''}>Parallel — one browser per spec (uses more quota)</option></select>
-        ${s.suiteOnly ? `<button class="btn primary" id="runBtn" ${s.running ? 'disabled' : ''}>Run again</button>` : `<button class="btn primary" id="runBtn" ${s.running || s.stages.spec.status !== 'done' ? 'disabled' : ''}>${r.status === 'done' ? 'Run again' : 'Run tests'}</button>`}${costNote('run')}</div>
+        ${s.suiteOnly ? `<button class="btn primary" id="runBtn" ${s.running ? 'disabled' : ''}>Run again</button>` : `<button class="btn primary" id="runBtn" ${s.running || s.stages.spec.status !== 'done' ? 'disabled' : ''}>${r.status === 'done' ? 'Run again' : 'Run tests'}</button>`}${costNote('run')}</div><div class="muted" id="storyRunComparison">${comparableRunNote(OV.storyComparison, mode)}</div>`}
         <div class="row" style="margin-top:8px">${pwBtn('btn small')}<span class="muted" style="font-size:12px">Watch the test browsers live while the run is going.</span></div>
         ${s.live ? `<div class="card" style="margin-top:12px;background:var(--panel-2)"><h2 style="margin-bottom:6px">Test cases</h2>${scenarioTable(s.live)}</div>` : ''}
         ${r.status === 'done' && r.runDir ? `<div class="banner ok" style="margin-top:14px"><div class="row spread"><div><b>Run finished</b> · <span class="mono">${esc(r.runDir)}</span></div>${countsBar(r.summary)}</div>
-          <div class="row" style="margin-top:8px"><a class="btn small primary" target="_blank" href="${fileUrl(r.runDir + '/extent-report.html')}">Open report dashboard ↗</a><a class="btn small" target="_blank" href="${fileUrl(r.runDir + '/report.md')}">report.md</a><a class="btn small" href="#/run/${encodeURIComponent(r.runDir.split('/').pop())}">Run page · file bugs</a></div></div>` : ''}</div>`;
+          <div class="row" style="margin-top:8px"><a class="btn small primary" target="_blank" href="${fileUrl(r.runDir + '/extent-report.html')}">Open report dashboard ↗</a><a class="btn small" target="_blank" href="${fileUrl(r.runDir + '/report.md')}">report.md</a><a class="btn small" href="#/run/${encodeURIComponent(r.runDir.split('/').pop())}">Review results and retry</a></div></div>` : ''}</div>`;
     }
   }
   return '';
+}
+
+function formatRunDuration(ms) {
+  const sec = Math.floor(ms / 1000);
+  const min = Math.floor(sec / 60);
+  return min ? `${min} min ${sec % 60} s` : `${sec} s`;
+}
+function comparableRunNote(comparisons, mode) {
+  const last = comparisons?.[mode];
+  if (!last) return '';
+  return `<a href="#/run/${encodeURIComponent(last.id)}" class="muted">Last comparable run</a> · ${[
+    Number.isFinite(last.costUsd) ? money(last.costUsd) : '', Number.isFinite(last.durationMs) ? formatRunDuration(last.durationMs) : '',
+  ].filter(Boolean).join(' · ')}`;
+}
+function runProgress(live) {
+  const active = live.rows.filter((r) => r.status === 'running');
+  const elapsed = live.startedAt ? `<span><b>Elapsed</b> <span data-run-start="${esc(live.startedAt)}">${formatRunDuration(Math.max(0, Date.now() - Date.parse(live.startedAt)))}</span></span>` : '';
+  return `<div class="row" style="margin-bottom:8px"><span><b>Active case</b> ${active.length ? active.map((r) => esc(r.name)).join(' · ') : live.counts.done ? 'Between cases' : 'Preparing run'}</span>
+    <span><b>Completed</b> ${live.counts.done} of ${live.counts.total}</span>${elapsed}<span class="muted" data-run-connection>${esc(runConnection)}</span></div>`;
 }
 
 const SDOT = { passed: '✓', failed: '✗', blocked: '⊘', warning: '!', flaky: '~', running: '●', pending: '', notrun: '–', viewMismatch: '≠', na: '–' };
@@ -587,29 +653,74 @@ const STATUS_WORD = { pending: 'Waiting', running: 'Running', passed: 'Passed', 
 function scenarioTable(live, { filing = false } = {}) {
   if (!live || !live.rows.length) return '<p class="muted">No scenarios were found in the spec — expecting a numbered "## Scenarios" list.</p>';
   const c = live.counts;
-  const pct = Math.round((c.done / Math.max(1, c.total)) * 100);
-  const head = `<div class="row spread" style="margin-bottom:8px"><b>${c.done} of ${plural(c.total, 'test case')} finished</b>
-    <span class="mono muted" style="font-size:12px">${c.passed || 0}✓ ${c.failed || 0}✗ ${c.blocked || 0}⊘${c.warning ? ` ${c.warning}!` : ''}${c.running ? ` · ${c.running} running` : ''}</span></div>
+  const head = `${live.finished ? `<div class="row spread" style="margin-bottom:8px"><b>${c.done} of ${plural(c.total, 'test case')} finished</b>
+    <span class="mono muted" style="font-size:12px">${c.passed || 0}✓ ${c.failed || 0}✗ ${c.blocked || 0}⊘${c.warning ? ` ${c.warning}!` : ''}${c.running ? ` · ${c.running} running` : ''}</span></div>` : runProgress(live)}
     <div class="bar" style="height:6px;margin-bottom:6px"><span class="p" style="width:${(c.passed / c.total) * 100}%"></span><span class="w" style="width:${((c.warning || 0) + (c.flaky || 0)) / c.total * 100}%"></span><span class="b" style="width:${(c.blocked || 0) / c.total * 100}%"></span><span class="f" style="width:${(c.failed || 0) / c.total * 100}%"></span></div>`;
-  const rows = live.rows.map((r) => `<div class="tcrow">
+  const rowHtml = (r) => `<div class="tcrow">
       <div class="top"><span class="sdot ${esc(r.status)}">${esc(SDOT[r.status] || '')}</span><span class="nm">${esc(r.name)}</span>
         ${r.jira ? `<span class="chip" title="Test case on Jira">${esc(r.jira)}</span>` : ''}
         <span class="pill ${r.status === 'passed' ? 'done' : esc(r.status)}">${esc(STATUS_WORD[r.status] || r.status)}</span>
         ${r.durationMs ? `<span class="mono muted" style="font-size:12px">${(r.durationMs / 1000).toFixed(r.durationMs < 10000 ? 1 : 0)} s</span>` : ''}</div>
+      ${r.spec ? `<div class="sub2 mono muted">${esc(r.spec)}#${r.n}</div>` : ''}
       ${r.note ? `<div class="sub2">${esc(r.note)}</div>` : ''}
-      ${(r.evidence || []).length ? `<div class="thumbs">${r.evidence.slice(0, 6).map((e) => `<a target="_blank" href="${fileUrl(e)}" title="${esc(e.split('/').pop())} — open full size"><img loading="lazy" alt="${esc(e.split('/').pop())}" src="${fileUrl(e)}"></a>`).join('')}</div>` : ''}
+      ${r.blockedBy ? `<div class="sub2">Blocked by ${esc(r.blockedBy)}</div>` : ''}
+      ${(r.steps || []).filter((step) => ['failed', 'blocked', 'viewMismatch', 'warning'].includes(step.status)).map((step) =>
+        `<div class="sub2"><b>${esc(STATUS_WORD[step.status] || step.status)} · ${esc(step.desc)}</b>${step.note ? `<div>${esc(step.note)}</div>` : ''}</div>`).join('')}
+      ${r.bugs.map((b) => (b.expected || b.actual) ? `<div class="sub2">${b.expected ? `<div><b>Expected</b> ${esc(b.expected)}</div>` : ''}${b.actual ? `<div><b>Actual</b> ${esc(b.actual)}</div>` : ''}</div>` : '').join('')}
+      ${[...new Set([...(r.evidence || []), ...r.bugs.flatMap((b) => b.evidence || [])])].map((e) => `<div class="sub2"><a target="_blank" rel="noreferrer" href="${fileUrl(e)}">Evidence · ${esc(e.split('/').pop())}</a></div>`).join('')}
       ${r.bugs.length ? `<div class="bugs">${r.bugs.map((b) => `<div class="bugline"><span class="pill ${/high|critical/i.test(b.severity) ? 'failed' : 'warn'}">${esc(b.severity || 'bug')}</span><span>🐞 ${esc(b.title)}</span>${b.filed ? `<a target="_blank" rel="noreferrer" href="${esc(b.filed.url || '#')}" class="mono">${esc(b.filed.key)}</a><span class="muted">filed on Jira${r.jira ? ` · linked to ${esc(r.jira)}` : ''}</span>` : filing ? '<span class="muted">not filed yet</span>' : ''}</div>`).join('')}</div>` : ''}
-    </div>`).join('');
+    </div>`;
   const orphans = (live.orphanBugs || []).length ? `<div class="tcrow"><div class="muted" style="font-size:12.5px;margin-bottom:4px">Defects not tied to one scenario</div><div class="bugs" style="margin-left:0">${live.orphanBugs.map((b) => `<div class="bugline"><span class="pill warn">${esc(b.severity || 'bug')}</span><span>🐞 ${esc(b.title)}</span>${b.filed ? `<a target="_blank" rel="noreferrer" href="${esc(b.filed.url || '#')}" class="mono">${esc(b.filed.key)}</a>` : ''}</div>`).join('')}</div></div>` : '';
-  return head + rows + orphans;
+  const needsAttention = live.rows.filter((r) => !['pending', 'running', 'passed', 'na'].includes(r.status));
+  const waiting = live.rows.filter((r) => ['pending', 'running'].includes(r.status));
+  const other = live.rows.filter((r) => r.status === 'passed' || r.status === 'na');
+  return head +
+    (needsAttention.length || orphans ? `<h3>Needs attention</h3>${needsAttention.map(rowHtml).join('')}${orphans}` : '') +
+    waiting.map(rowHtml).join('') +
+    (other.length ? `<details class="case" data-run-details="passed"><summary>${c.passed || 0} passed${c.na ? ` · ${c.na} descoped` : ''}</summary>${other.map(rowHtml).join('')}</details>` : '');
 }
 
+function caseRow(c) {
+  return `<details class="case"><summary><input type="checkbox" data-case-pick="${c.id}" aria-label="Select case #${c.id} ${esc(c.title)}" ${draft.pick.has(c.id) ? 'checked' : ''} onclick="event.stopPropagation();togglePick(${c.id})">
+      <span class="mono muted">#${c.id}</span><span style="flex:1">${esc(c.title)}</span><span class="pill">${esc(c.kind)}</span><span class="pill ${esc(c.priority)}">${esc(c.priority)}</span>${c.covers.map((x) => `<span class="chip">${esc(x)}</span>`).join('')}</summary>
+      <div class="body"><ol>${c.steps.map((x) => `<li>${esc(x.text)}${x.type === 'validate' ? ` <span class="exp">→ ${esc(x.expected)}</span>` : ''}</li>`).join('')}</ol>
+      <button class="btn small" onclick="editCase(${c.id})">Edit steps</button></div></details>`;
+}
+function journeyRow(j) {
+  const covered = j.addedCaseId ? `Added to cases · #${j.addedCaseId}` : j.coveredBy.length
+    ? `Covered by case ${j.coveredBy.map((id) => `#${id}`).join(', ')}` : 'Missing coverage for this journey';
+  return `<div class="tcrow"><b>${esc(j.title)}</b> · ${esc(j.persona)} <span class="muted">${esc(j.outcome)}</span><div class="muted">${covered}</div>
+    ${j.addedCaseId || j.coveredBy.length ? '' : `<button class="btn small" data-add-uat="${j.id}">Add as a test case</button>`}</div>`;
+}
+function coverageByCriterion(s) {
+  const criteria = (s.gaps?.acceptanceCriteria || []).map((label, i) => ({ label, id: `AC${i + 1}` }));
+  const journeys = s.uat?.status === 'done' ? s.uat.journeys : [];
+  const known = new Set(criteria.map(({ id }) => id));
+  const unlinked = (item) => !item.covers.some((id) => known.has(id));
+  const groups = criteria.map(({ id, label }) => {
+    const cases = s.cases.cases.filter((c) => c.covers.includes(id));
+    const related = journeys.filter((j) => j.covers.includes(id));
+    return `<section class="tcrow"><h3>${id} · ${esc(label)}</h3>
+      ${cases.length ? cases.map(caseRow).join('') : '<p class="muted">Missing coverage · no drafted cases.</p>'}
+      ${related.length ? '<h4>UAT journeys</h4>' + related.map(journeyRow).join('') : ''}</section>`;
+  });
+  const otherCases = s.cases.cases.filter(unlinked);
+  const otherJourneys = journeys.filter(unlinked);
+  if (otherCases.length || otherJourneys.length) groups.push(`<section class="tcrow"><h3>Without a linked acceptance criterion</h3>${otherCases.map(caseRow).join('')}${otherJourneys.length ? '<h4>UAT journeys</h4>' + otherJourneys.map(journeyRow).join('') : ''}</section>`);
+  return groups.join('') || '<p class="muted">No acceptance criteria are recorded for this story.</p>';
+}
+function uatPanel(s) {
+  return `<div class="card" style="margin-top:14px"><div class="row spread"><div><h2>Independent UAT check</h2><p class="muted">Review the story as a user journey and compare it with these cases. This optional check uses the case-design model once.</p></div><button class="btn small" id="uatBtn" ${s.running ? 'disabled' : ''}>${s.uat?.status === 'done' ? 'Review again' : s.uat?.status === 'running' ? 'Reviewing…' : 'Check UAT journeys'}</button></div>
+    ${s.uat?.status === 'failed' ? `<div class="banner warn">${esc(s.uat.error || 'UAT review returned no journeys')}</div>` : ''}
+    ${s.uat?.status === 'done' && draft.caseView !== 'criteria' ? s.uat.journeys.map(journeyRow).join('') : ''}</div>`;
+}
 function casesPanel(s, stage) {
   const doc = s.cases;
   if (!doc) return `<div class="card"><h2>Test cases</h2><p class="muted">Save your answers, then draft the cases.</p>${s.stages.answers.status === 'done' ? `<div class="row">${runBtn(s.stages.cases.status === 'running' ? 'Drafting…' : 'Draft test cases', 'cases')}${costNote('cases')}</div>` : ''}</div>`;
   if (!draft.pick) draft.pick = new Set(s.selection ? s.selection.ids : doc.cases.map((c) => c.id));
   const plan = s.plan && !s.plan.documentOnly ? s.plan : null;
   const blocked = plan && !plan.ok ? (plan.out.blocked || []) : [];
+  const validationError = plan && !plan.ok && !blocked.length ? plan.out.error?.message || 'Jira could not validate the selected cases.' : '';
   const choices = JIRA_CHOICES && !JIRA_CHOICES.error ? JIRA_CHOICES : null;
   const sel = s.selection || {};
   const j = draft.jira;
@@ -625,15 +736,11 @@ function casesPanel(s, stage) {
   const choiceError = JIRA_CHOICES && (JIRA_CHOICES.error || [JIRA_CHOICES.linkTypeError, JIRA_CHOICES.assigneeError].filter(Boolean).join(' · '));
   return `<div class="card"><div class="row spread"><h2>${doc.cases.length} drafted test cases</h2><div class="row">${runBtn('Draft again', 'cases', false)}</div></div>
     ${doc.uncovered && doc.uncovered.length ? `<div class="banner warn"><b>Not covered:</b> ${doc.uncovered.map(esc).join(' · ')}</div>` : ''}
-    <div class="row" style="margin-bottom:8px"><button class="btn small" onclick="pickAll(true)">Select all</button><button class="btn small" onclick="pickAll(false)">Select none</button><span class="muted">${draft.pick.size} picked</span></div>
-    ${doc.cases.map((c) => `<details class="case"><summary><input type="checkbox" ${draft.pick.has(c.id) ? 'checked' : ''} onclick="event.stopPropagation();togglePick(${c.id})">
-      <span class="mono muted">#${c.id}</span><span style="flex:1">${esc(c.title)}</span><span class="pill">${esc(c.kind)}</span><span class="pill ${esc(c.priority)}">${esc(c.priority)}</span>${c.covers.map((x) => `<span class="chip">${esc(x)}</span>`).join('')}</summary>
-      <div class="body"><ol>${c.steps.map((x) => `<li>${esc(x.text)}${x.type === 'validate' ? ` <span class="exp">→ ${esc(x.expected)}</span>` : ''}</li>`).join('')}</ol>
-      <button class="btn small" onclick="editCase(${c.id})">Edit steps</button></div></details>`).join('')}
+    <div class="row" style="margin-bottom:8px"><button class="btn small" onclick="pickAll(true)">Select all</button><button class="btn small" onclick="pickAll(false)">Select none</button><button class="btn small ${draft.caseView !== 'criteria' ? 'primary' : ''}" data-case-view="cases" aria-pressed="${draft.caseView !== 'criteria'}">By case</button>
+      <button class="btn small ${draft.caseView === 'criteria' ? 'primary' : ''}" data-case-view="criteria" aria-pressed="${draft.caseView === 'criteria'}">By acceptance criterion</button></div>
+    ${draft.caseView === 'criteria' ? coverageByCriterion(s) : doc.cases.map(caseRow).join('')}
   </div>
-  <div class="card" style="margin-top:14px"><div class="row spread"><div><h2>Independent UAT check</h2><p class="muted">Review the story as a user journey and compare it with these cases. This optional check uses the case-design model once.</p></div><button class="btn small" id="uatBtn" ${STORY.running ? 'disabled' : ''}>${s.uat && s.uat.status === 'done' ? 'Review again' : s.uat && s.uat.status === 'running' ? 'Reviewing…' : 'Check UAT journeys'}</button></div>
-    ${s.uat && s.uat.status === 'failed' ? `<div class="banner warn">${esc(s.uat.error || 'UAT review returned no journeys')}</div>` : ''}
-    ${s.uat && s.uat.status === 'done' ? s.uat.journeys.map((j) => `<div class="tcrow"><b>${esc(j.title)}</b> · ${esc(j.persona)} <span class="muted">${esc(j.outcome)}</span><div class="muted">${j.addedCaseId ? `Added as test case #${j.addedCaseId}` : j.coveredBy.length ? `Covered by case ${j.coveredBy.map((n) => `#${n}`).join(', ')}` : 'No existing case covers the whole journey'}</div>${j.coveredBy.length ? '' : `<button class="btn small" data-add-uat="${j.id}">Add as a test case</button>`}</div>`).join('') : ''}</div>
+  ${uatPanel(s)}
   <div class="card" style="margin-top:14px"><h2>Create on Jira</h2>
     <p class="muted">Jira has no native Test Case type. Choose a work item type from this project and how to link each case to ${esc(s.key)}. Validating is a dry run: nothing is written.</p>
     ${choiceError ? `<div class="banner warn">Some Jira choices could not be loaded: ${esc(choiceError)} <button class="btn small" id="retryJiraChoices">Retry</button></div>` : ''}
@@ -645,11 +752,14 @@ function casesPanel(s, stage) {
     ${choices && !choices.issueTypes.length ? '<p class="muted">Jira returned no work item types for this project. Check the project setup and retry.</p>' : ''}
     ${choices && !choices.linkTypes.length && !choices.linkTypeError ? '<p class="muted">Jira returned no link types. Only sub-task work item types can be validated.</p>' : ''}
     ${choices && !choices.assignees.length && !choices.assigneeError ? '<p class="muted">No assignable users were returned by Jira. You can leave the cases Unassigned.</p>' : ''}
+    ${validationError ? `<div class="banner bad" role="alert">${esc(validationError)}</div>` : ''}
     ${blocked.length ? `<div class="banner warn" style="margin-top:12px"><b>The dry run needs your input:</b><ul style="margin:6px 0 0">${blocked.map((b) => `<li>${esc(blockedText(b))}</li>`).join('')}</ul></div>` : ''}
-    <div class="row" style="margin-top:12px"><button class="btn primary" id="valBtn" ${STORY.running || !canValidate ? 'disabled' : ''}>Validate ${draft.pick.size} cases (dry run)</button><button class="btn" id="docBtn">Document only — skip Jira</button></div>
     ${plan && plan.ok ? `<div class="banner info" style="margin-top:12px">Plan ready — review and approve it in <a href="#" onclick="selStage='create';render();return false">Create on Jira</a>.</div>` : ''}
-    ${s.plan && s.plan.documentOnly ? `<div class="banner info" style="margin-top:12px">Document only: nothing will be written to Jira. Continue to <a href="#" onclick="selStage='spec';render();return false">Spec</a>.</div>` : ''}
-  </div>`;
+    ${s.plan && s.plan.documentOnly ? `<div class="banner info" style="margin-top:12px">Saved without Jira. Continue to <a href="#" onclick="selStage='spec';render();return false">Spec</a>.</div>` : ''}
+  </div>
+  <div class="row case-actions"><span class="muted picked" id="casePicked" role="status">${draft.pick.size} selected</span>
+    <button class="btn primary case-validate" id="valBtn" ${STORY.running || !canValidate ? 'disabled' : ''}>Validate cases (dry run)</button>
+    <button class="btn" id="docBtn" ${STORY.running ? 'disabled' : ''}>Save without Jira</button></div>`;
 }
 const BLOCKED_TEXT = {
   'missing-artifact-type': 'Choose a work item type from this Jira project.',
@@ -671,8 +781,12 @@ function blockedText(b) {
   if (b.reason === 'bad-steps') return `${base} (${b.title})`;
   return base;
 }
-function togglePick(id) { draft.pick.has(id) ? draft.pick.delete(id) : draft.pick.add(id); render(); }
-function pickAll(on) { draft.pick = new Set(on ? STORY.cases.cases.map((c) => c.id) : []); render(); }
+function updateCasePicks() {
+  document.querySelectorAll('[data-case-pick]').forEach((input) => { input.checked = draft.pick.has(Number(input.dataset.casePick)); });
+  document.getElementById('casePicked').textContent = `${draft.pick.size} selected`;
+}
+function togglePick(id) { draft.pick.has(id) ? draft.pick.delete(id) : draft.pick.add(id); updateCasePicks(); }
+function pickAll(on) { draft.pick = new Set(on ? STORY.cases.cases.map((c) => c.id) : []); updateCasePicks(); }
 function readJira() {
   const id = document.getElementById('jAssignee').value;
   const link = document.getElementById('jLink');
@@ -703,20 +817,31 @@ function groupCaseWrites(entries) {
 }
 function createPanel(s) {
   const plan = s.plan;
-  const cr = s.created;
-  if (s.stages.create.status === 'skipped') return '<div class="card"><h2>Create on Jira</h2><p>Skipped — document only. Nothing was written to Jira.</p><button class="btn primary" onclick="selStage=\'spec\';render()">Continue to Spec →</button></div>';
+  const lastResult = s.created;
+  const hasLinkFailure = lastResult?.ledger?.some((entry) => entry.step === 'link-artifact' && entry.status === 'failed');
+  const previousTitles = lastResult?.ledger?.filter((entry) => entry.step === 'create-artifact').map((entry) => entry.title);
+  const nextTitles = plan?.out?.plan?.filter((entry) => entry.step === 'create-artifact').map((entry) => entry.title);
+  const hasNewPlan = plan?.ok && lastResult && (lastResult.planHash
+    ? plan.hash !== lastResult.planHash
+    : previousTitles && nextTitles && JSON.stringify(previousTitles) !== JSON.stringify(nextTitles));
+  const reviewedRejection = plan?.ok && s.stages.create.status === 'waiting' && lastResult?.canRetryCreation;
+  const cr = (hasNewPlan || reviewedRejection) && !hasLinkFailure ? null : lastResult;
+  if (s.stages.create.status === 'skipped') return '<div class="card"><h2>Create on Jira</h2><p>These cases were saved without Jira.</p><button class="btn primary" onclick="selStage=\'spec\';render()">Continue to Spec →</button></div>';
+  if (s.stages.create.status === 'running') return '<div class="card"><h2>Create on Jira</h2><p role="status">Creating test cases on Jira…</p></div>';
+  if (cr && !cr.ledger) return `<div class="card"><h2>Jira creation blocked</h2><div class="banner bad" role="alert">${esc(cr.error?.message || 'Jira rejected the write plan.')}${(cr.blocked || []).map((b) => `<div>${esc(blockedText(b))}</div>`).join('')}</div><button class="btn" onclick="selStage='select';render()">Review the selection</button></div>`;
   if (cr && cr.ledger) {
     const made = (cr.created || {}).testCases || [];
     const groups = groupCaseWrites(cr.ledger);
-    return `<div class="card"><h2>Created on Jira</h2>${cr.ok ? `<div class="banner ok">${made.length} test cases created and linked to ${esc(s.key)}.</div>` : `<div class="banner bad">Not everything was written. ${esc((cr.error || {}).message || '')}</div>`}
+    return `<div class="card"><h2>Created on Jira</h2>${cr.ok ? `<div class="banner ok">${made.length} test cases created and linked to ${esc(s.key)}.</div>` : `<div class="banner bad">${made.length} of ${groups.length} test cases created. Review the case statuses below. ${esc(cr.error?.message || '')}</div>`}
       <div class="table-scroll"><table><thead><tr><th>Test case</th><th>Status</th><th>Jira issue</th></tr></thead><tbody>${groups.map((g, i) => {
         const create = g.writes.find((w) => w.step === 'create-artifact');
         const link = g.writes.find((w) => w.step === 'link-artifact');
-        const issue = made.find((m) => m.title === g.title) || made[i];
+        const issue = create?.id ? { id: create.id, url: create.url || made.find((m) => m.id === create.id)?.url } : null;
+        const canRetryLink = !!issue && create.status === 'done' && ['failed', 'not-attempted'].includes(link?.status);
         const status = create?.status !== 'done' ? (create?.status === 'failed' ? 'Create failed' : 'Not attempted') : link?.status === 'failed' ? 'Created, link failed' : link?.status === 'not-attempted' ? 'Created, link pending' : link ? 'Created & linked' : 'Created as sub-task';
-        return `<tr><td><b>${esc(g.title || issue?.title || `Case ${i + 1}`)}</b><div class="muted">${g.writes.map((w) => `${esc(w.step === 'link-artifact' ? 'Link' : 'Create')}: ${esc(w.status)}${w.reason ? ` · ${esc(w.reason)}` : ''}`).join(' · ')}</div></td><td><span class="pill ${status.includes('failed') ? 'failed' : status.includes('pending') ? 'waiting' : 'done'}">${esc(status)}</span></td><td class="mono">${issue ? `<a href="${esc(issue.url)}" target="_blank" rel="noreferrer">${esc(issue.id)}</a>` : '—'}</td></tr>`;
+        return `<tr><td><b>${esc(g.title || issue?.title || `Case ${i + 1}`)}</b><div class="muted">${g.writes.map((w) => `${esc(w.step === 'link-artifact' ? 'Link' : 'Create')}: ${esc(w.status)}${w.reason ? ` · ${esc(w.reason)}` : ''}`).join(' · ')}</div></td><td><span class="pill ${status.includes('failed') ? 'failed' : status.includes('pending') || status === 'Not attempted' ? 'waiting' : 'done'}">${esc(status)}</span></td><td class="mono">${issue?.url ? `<a href="${esc(issue.url)}" target="_blank" rel="noreferrer">${esc(issue.id)}</a>` : esc(issue?.id || '—')}${canRetryLink ? ` <button class="btn small" data-retry-case-link="${g.caseIndex}" data-issue-id="${esc(issue.id)}">Retry link</button>` : ''}</td></tr>`;
       }).join('')}</tbody></table></div>
-      <button class="btn primary" onclick="selStage='spec';render()">Continue to Spec →</button></div>`;
+      <div class="row">${!cr.ok ? `<button class="btn" onclick="selStage='select';render()">Review the selection</button>` : ''}<button class="btn primary" onclick="selStage='spec';render()">Continue to Spec →</button></div></div>`;
   }
   if (!plan || !plan.ok || plan.documentOnly) return '<div class="card"><p class="muted">Pick the cases and validate them first.</p></div>';
   const writes = plan.out.plan || [];
@@ -724,7 +849,7 @@ function createPanel(s) {
   const v = plan.out.validation || {};
   return `<div class="card"><h2>Approve the Jira write plan</h2>
     <div class="banner info"><b>Nothing has been written yet.</b> ${groups.length} test cases will be created on ${esc(OV.setup.jira.site || 'Jira')} (${writes.length} Jira writes, including links).</div>
-    ${v.assignee ? `<p>Assignee: <b>${esc(typeof v.assignee === 'string' ? v.assignee : v.assignee.email || '')}</b></p>` : ''}
+    ${v.assignee ? `<p>Assignee <b class="pill">${esc(typeof v.assignee === 'string' ? v.assignee : v.assignee.email || v.assignee.accountId || '')}</b></p>` : ''}
     <table><thead><tr><th>#</th><th>Action</th><th>Test case</th></tr></thead><tbody>${groups.map((g, i) => {
       const sel = s.selection || {};
       const linked = g.writes.some((w) => w.step === 'link-artifact');
@@ -783,6 +908,11 @@ function wireStage(stage, s) {
   if (retryChoices) retryChoices.onclick = () => { JIRA_CHOICES = null; refresh(); };
   ['specTarget', 'specEnv'].forEach((id) => { const el = document.getElementById(id); if (el) el.oninput = el.onchange = () => { draft.spec = { target: document.getElementById('specTarget').value, environment: document.getElementById('specEnv').value }; }; });
   const val = document.getElementById('valBtn');
+  document.querySelectorAll('[data-case-view]').forEach((b) => { b.onclick = () => {
+    draft.caseView = b.dataset.caseView;
+    render();
+    document.querySelector(`[data-case-view="${draft.caseView}"]`)?.focus();
+  }; });
   const uat = document.getElementById('uatBtn');
   if (uat) uat.onclick = () => act(() => api(`/api/stories/${encodeURIComponent(s.key)}/uat`, { method: 'POST' }), 'UAT review started');
   document.querySelectorAll('[data-add-uat]').forEach((b) => { b.onclick = async () => {
@@ -792,26 +922,48 @@ function wireStage(stage, s) {
     else b.disabled = false;
   }; });
   if (val) val.onclick = async () => {
+    val.disabled = true;
     const j = readJira();
     const r = await act(() => api(`/api/stories/${encodeURIComponent(s.key)}/validate`, { method: 'POST', body: { selected: [...draft.pick], ...j } }));
-    if (r && r.ok) { selStage = 'create'; render(); toast('Dry run passed — review the plan'); } else if (r) toast('The dry run needs your input', true);
+    if (r?.ok) { selStage = 'create'; render(); toast('Dry run passed. Review the plan.'); }
+    else if (r) toast('Jira validation needs attention', true);
+    else val.disabled = false;
   };
   const doc = document.getElementById('docBtn');
   if (doc) doc.onclick = async () => {
-    const r = await act(() => api(`/api/stories/${encodeURIComponent(s.key)}/validate`, { method: 'POST', body: { selected: [...draft.pick], documentOnly: true } }), 'Document only — no Jira writes');
+    const r = await act(() => api(`/api/stories/${encodeURIComponent(s.key)}/validate`, { method: 'POST', body: { selected: [...draft.pick], documentOnly: true } }), 'Saved without Jira');
     if (r) { selStage = 'spec'; render(); }
   };
   const ap = document.getElementById('approveBtn');
   if (ap) ap.onclick = async () => {
     const n = (s.plan.out.plan || []).length;
     if (!confirm(`Create on Jira now?\n\nThis runs ${n} writes on ${OV.setup.jira.site || 'Jira'} and cannot be undone from here.`)) return;
-    await act(() => api(`/api/stories/${encodeURIComponent(s.key)}/create`, { method: 'POST', body: { approve: true, planHash: s.plan.hash } }), 'Created on Jira');
+    ap.disabled = true;
+    const result = await act(() => api(`/api/stories/${encodeURIComponent(s.key)}/create`, { method: 'POST', body: { approve: true, planHash: s.plan.hash } }));
+    if (result?.ok) toast('Test cases created on Jira');
+    else if (result) toast('Jira creation needs attention', true);
+    else ap.disabled = false;
   };
+  document.querySelectorAll('[data-retry-case-link]').forEach((button) => {
+    button.onclick = async () => {
+      button.disabled = true;
+      const caseIndex = Number(button.dataset.retryCaseLink);
+      const result = await act(() => api(`/api/stories/${encodeURIComponent(s.key)}/retry-case-link`, { method: 'POST', body: { caseIndex, issueId: button.dataset.issueId } }));
+      const link = result?.ledger.find((entry) => entry.caseIndex === caseIndex && entry.step === 'link-artifact');
+      if (link?.status === 'done') toast('Jira link saved');
+      else if (result) toast('Jira link could not be saved', true);
+      else button.disabled = false;
+    };
+  });
   const sb = document.getElementById('specBtn');
   if (sb) sb.onclick = async () => {
     const body = { target: document.getElementById('specTarget').value, environment: document.getElementById('specEnv').value, force: s.stages.spec.status === 'done' };
     const r = await act(() => api(`/api/stories/${encodeURIComponent(s.key)}/spec`, { method: 'POST', body }), 'Spec written');
     if (r) { selStage = 'run'; render(); }
+  };
+  const runMode = document.getElementById('runMode');
+  if (runMode) runMode.onchange = () => {
+    document.getElementById('storyRunComparison').innerHTML = comparableRunNote(OV.storyComparison, runMode.value);
   };
   const rb = document.getElementById('runBtn');
   if (rb) rb.onclick = async () => {
@@ -871,12 +1023,18 @@ function renderRuns() {
 function renderSuites() {
   const catalog = OV.caseCatalog || [];
   const saved = OV.savedSuites || { smoke: [], regression: [] };
-  const named = ['smoke', 'regression'].map((name) => `<div class="card" style="margin-top:14px"><div class="row spread"><div><h2 style="text-transform:capitalize">${name}</h2><p class="muted">Select scenarios from any spec. The original spec stays in place.</p></div><div class="row"><button class="btn small" data-save-suite="${name}">Save selection</button><button class="btn primary small" data-run-saved="${name}" ${saved[name].length ? '' : 'disabled'}>Run ${name}</button></div></div>
+  const mode = ['efficient', 'parallel'].includes(OV.settings.runMode) ? OV.settings.runMode : 'single';
+  const named = ['smoke', 'regression'].map((name) => `<div class="card" style="margin-top:14px"><div class="row spread"><div><h2 style="text-transform:capitalize">${name}</h2><p class="muted">Select scenarios from any spec. The original spec stays in place.</p></div><div class="row"><button class="btn small" data-save-suite="${name}">Save selection</button><button class="btn primary small" data-run-saved="${name}" ${saved[name].length ? '' : 'disabled'}>Run ${name}</button></div></div><div class="muted">${comparableRunNote(OV.suiteComparisons?.[name], 'single')}</div>
     ${catalog.length ? `<div class="suite-picks">${catalog.map((c) => `<label class="suite-case"><input type="checkbox" data-suite-case="${name}" value="${esc(c.id)}" ${saved[name].includes(c.id) ? 'checked' : ''}><span>${esc(c.name)} <span class="mono muted">${esc(c.spec)}#${c.n}${c.stateful ? ' · stateful: select the whole spec' : ''}</span></span></label>`).join('')}</div>` : '<p class="muted">Add specs under test/ to build a suite.</p>'}</div>`).join('');
   $app.innerHTML = `<div class="page-header"><div><h1>Suites</h1><p class="sub">Run any folder under <span class="mono">test/</span> — Claude executes it in the background.</p></div><div class="page-actions">${pwBtn()}<button class="btn" id="pwStop" title="Stop Playwright's dashboard process">Stop</button></div></div>
     <div class="card"><div class="row spread"><h2>Spec folders</h2><span class="pill">${OV.suites.length} available</span></div>${OV.suites.length ? `<div class="suite-rows">${OV.suites.map((s) => `<div class="suite-row"><div><b class="mono">test/${esc(s.name)}</b><div class="muted">${plural(s.specs.length, 'spec')}</div></div><div class="suite-specs">${s.specs.map((f) => `<a target="_blank" rel="noreferrer" href="${fileUrl(`test/${s.name}/${f}`)}">${esc(f)}</a>`).join('')}</div>
-      <div class="suite-controls"><select aria-label="Run mode for ${esc(s.name)}" data-mode="${esc(s.name)}"><option value="efficient" ${OV.settings.runMode === 'efficient' ? 'selected' : ''}>Per test case</option><option value="single" ${!['efficient', 'parallel'].includes(OV.settings.runMode) ? 'selected' : ''}>One session per spec</option><option value="parallel" ${OV.settings.runMode === 'parallel' ? 'selected' : ''}>Parallel</option></select><button class="btn primary small" data-suite="${esc(s.name)}">Run suite</button></div></div>`).join('')}</div>` : '<div class="empty">No suites with specs in test/.</div>'}</div>${named}`;
+      <div class="suite-run-controls"><div class="suite-controls"><select aria-label="Run mode for ${esc(s.name)}" data-mode="${esc(s.name)}"><option value="efficient" ${OV.settings.runMode === 'efficient' ? 'selected' : ''}>Per test case</option><option value="single" ${!['efficient', 'parallel'].includes(OV.settings.runMode) ? 'selected' : ''}>One session per spec</option><option value="parallel" ${OV.settings.runMode === 'parallel' ? 'selected' : ''}>Parallel</option></select><button class="btn primary small" data-suite="${esc(s.name)}">Run suite</button></div><div class="muted" data-suite-comparison>${comparableRunNote(OV.suiteComparisons?.[s.name], mode)}</div></div></div>`).join('')}</div>` : '<div class="empty">No suites with specs in test/.</div>'}</div>${named}`;
   document.getElementById('pwStop').onclick = () => act(() => api('/api/pw-dashboard/stop', { method: 'POST' }), 'Playwright dashboard stopped');
+  document.querySelectorAll('[data-mode]').forEach((select) => {
+    select.onchange = () => {
+      select.closest('.suite-run-controls').querySelector('[data-suite-comparison]').innerHTML = comparableRunNote(OV.suiteComparisons?.[select.dataset.mode], select.value);
+    };
+  });
   document.querySelectorAll('[data-suite]').forEach((b) => { b.onclick = async () => {
     const suite = b.dataset.suite; const mode = document.querySelector(`[data-mode="${CSS.escape(suite)}"]`).value;
     const r = await act(() => api('/api/suites/run', { method: 'POST', body: { suite, mode } }), `Running ${suite}`);
@@ -900,35 +1058,156 @@ function renderTestData() {
     ...(data.project || []).map((x) => ({ ...x, scope: 'project', storyKey: '' })),
     ...Object.entries(data.stories || {}).flatMap(([storyKey, fixtures]) => (fixtures || []).map((x) => ({ ...x, scope: 'story', storyKey }))),
   ];
-  $app.innerHTML = `<div class="page-header"><div><h1>Test data</h1><p class="sub">Reusable, named values for the project or one story. Store credentials as <span class="mono">{"envSecret":"VARIABLE"}</span> references.</p></div></div>
-    <div class="card"><h2>${rows.length} fixtures</h2>${rows.length ? `<div class="table-scroll"><table><thead><tr><th>Scope</th><th>Name</th><th>Description</th><th></th></tr></thead><tbody>${rows.map((x, i) => `<tr><td>${x.scope === 'story' ? esc(x.storyKey) : 'Project'}</td><td class="mono">${esc(x.name)}</td><td>${esc(x.description)}</td><td><button class="btn small" data-data-edit="${i}">Edit</button> <button class="btn small" data-data-remove="${i}">Remove</button></td></tr>`).join('')}</tbody></table></div>` : '<p class="muted">No fixtures yet.</p>'}</div>
+  $app.innerHTML = `<div class="page-header"><div><h1>Test data</h1><p class="sub">Reusable, named values for the project or one story. Use an environment variable reference for credentials.</p></div></div>
+    <div class="card"><h2>${rows.length} fixtures</h2>${rows.length ? `<div class="table-scroll"><table><thead><tr><th>Scope</th><th>Name</th><th>Description</th><th></th></tr></thead><tbody>${rows.map((x, i) => `<tr><td>${x.scope === 'story' ? esc(x.storyKey) + (rows.some((y) => y.scope === 'project' && y.name === x.name) ? ' · Overrides project fixture' : '') : 'Project'}</td><td class="mono">${esc(x.name)}</td><td>${esc(x.description)}</td><td><button class="btn small" data-data-edit="${i}">Edit</button> <button class="btn small" data-data-remove="${i}">Remove</button></td></tr>`).join('')}</tbody></table></div>` : '<p class="muted">No fixtures yet.</p>'}</div>
     <div class="card" style="margin-top:14px"><h2>Add or update a fixture</h2><form id="dataForm" class="formgrid">
       <label class="f">Scope<select name="scope"><option value="project">Whole project</option><option value="story">One story</option></select></label>
-      <label class="f">Story key<span>required for story scope</span><input name="storyKey" placeholder="PROJ-123"></label>
+      <label class="f" id="fixtureStory" hidden>Story key<span>A story fixture overrides a project fixture with the same name.</span><input name="storyKey" placeholder="PROJ-123" disabled></label>
       <label class="f">Name<span>lowercase handle used in test steps</span><input name="name" required placeholder="valid_customer"></label>
       <label class="f">Description<input name="description" placeholder="Existing customer with an active cart"></label>
-      <label class="f" style="grid-column:1/-1">Values as JSON<textarea name="values" rows="5">{}</textarea></label>
+      <p id="fixtureUsage" class="muted" style="grid-column:1/-1;margin:0"></p>
+      <fieldset style="grid-column:1/-1;min-width:0"><legend>Values</legend>
+        <div id="fixtureFields"><div id="fixtureRows"></div><button class="btn small" type="button" id="addFixtureField">Add field</button></div>
+        <label class="f" id="fixtureBulk" hidden>Values as JSON<span>Use a JSON object. For credentials, use {"envSecret":"VARIABLE"}.</span><textarea name="values" rows="7">{}</textarea></label>
+        <button class="btn small" type="button" id="fixtureMode" style="margin-top:8px">Edit bulk JSON</button>
+      </fieldset>
       <div><button class="btn primary">Save fixture</button></div></form></div>`;
   const form = document.getElementById('dataForm');
+  form.oninput = () => { fixtureDirty = true; };
+  const fieldRows = document.getElementById('fixtureRows');
+  const bulk = document.getElementById('fixtureBulk');
+  const mode = document.getElementById('fixtureMode');
+  const json = form.elements.values;
+  let bulkMode = false;
+  let nextField = 0;
+  const types = ['Text', 'Number', 'Boolean', 'Secret reference', 'JSON'];
+  function addField(name = '', value = '') {
+    const id = ++nextField;
+    const secret = value && typeof value === 'object' && Object.keys(value).length === 1 && Object.hasOwn(value, 'envSecret');
+    const type = secret ? 'Secret reference' : typeof value === 'number' ? 'Number' : typeof value === 'boolean' ? 'Boolean' : typeof value === 'string' ? 'Text' : 'JSON';
+    const row = document.createElement('div');
+    row.className = 'formgrid';
+    row.style.marginBottom = '8px';
+    row.innerHTML = `<label class="f">Field name<input data-name aria-label="Field ${id} name"></label>
+      <label class="f">Type<select data-type aria-label="Field ${id} type">${types.map((t) => `<option${type === t ? ' selected' : ''}>${t}</option>`).join('')}</select></label>
+      <label class="f">Value<textarea rows="2" data-value aria-label="Field ${id} value"></textarea></label>
+      <div><button type="button" class="btn small" aria-label="Remove field ${id}">Remove</button></div>`;
+    const nameInput = row.querySelector('[data-name]');
+    const typeInput = row.querySelector('[data-type]');
+    const valueInput = row.querySelector('[data-value]');
+    nameInput.value = name;
+    valueInput.value = secret ? value.envSecret : type === 'JSON' ? JSON.stringify(value) : String(value);
+    typeInput.onchange = () => {
+      valueInput.placeholder = { 'Secret reference': 'ENV_VARIABLE', Boolean: 'true or false', JSON: '{"example": []}' }[typeInput.value] || '';
+    };
+    typeInput.onchange();
+    row.querySelector('button').onclick = () => { row.remove(); fixtureDirty = true; document.getElementById('addFixtureField').focus(); };
+    fieldRows.append(row);
+    return nameInput;
+  }
+  function fieldValues() {
+    const entries = new Map();
+    for (const row of fieldRows.children) {
+      const name = row.querySelector('[data-name]').value.trim();
+      const type = row.querySelector('[data-type]').value;
+      const raw = row.querySelector('[data-value]').value;
+      if (!name && !raw && type === 'Text') continue;
+      if (!name || entries.has(name)) throw new Error(name ? `Duplicate field name: ${name}` : 'Enter a name for each field');
+      let value = raw;
+      if (type === 'Number') {
+        value = Number(raw);
+        if (!raw.trim() || !Number.isFinite(value)) throw new Error(`${name} requires a finite number`);
+      }
+      if (type === 'Boolean') {
+        if (!['true', 'false'].includes(raw.trim())) throw new Error(`${name} must be true or false`);
+        value = raw.trim() === 'true';
+      }
+      if (type === 'Secret reference') {
+        if (!/^[A-Z][A-Z0-9_]*$/.test(raw.trim())) throw new Error(`${name} must name an environment variable such as BUYER_PASSWORD`);
+        value = { envSecret: raw.trim() };
+      }
+      if (type === 'JSON') {
+        try { value = JSON.parse(raw); } catch { throw new Error(`${name} requires valid JSON`); }
+      }
+      entries.set(name, value);
+    }
+    return Object.fromEntries(entries);
+  }
+  function bulkValues() {
+    let values;
+    try { values = JSON.parse(json.value); } catch { throw new Error('Values must be valid JSON'); }
+    if (!values || typeof values !== 'object' || Array.isArray(values)) throw new Error('Values must be a JSON object');
+    return values;
+  }
+  function showMode(useBulk) {
+    bulkMode = useBulk;
+    bulk.hidden = !useBulk;
+    document.getElementById('fixtureFields').hidden = useBulk;
+    fieldRows.querySelectorAll('input, select, textarea').forEach((el) => { el.disabled = useBulk; });
+    json.disabled = !useBulk;
+    mode.textContent = useBulk ? 'Edit field rows' : 'Edit bulk JSON';
+  }
+  mode.onclick = () => {
+    try {
+      if (bulkMode) {
+        const values = bulkValues();
+        fieldRows.replaceChildren();
+        for (const [name, value] of Object.entries(values)) addField(name, value);
+      } else json.value = JSON.stringify(fieldValues(), null, 2);
+      showMode(!bulkMode);
+      fixtureDirty = true;
+    } catch (e) { toast(e.message, true); }
+  };
+  addField();
+  showMode(false);
+  document.getElementById('addFixtureField').onclick = () => { fixtureDirty = true; addField().focus(); };
+  function updateScope() {
+    const story = form.elements.scope.value === 'story';
+    document.getElementById('fixtureStory').hidden = !story;
+    form.elements.storyKey.required = story;
+    form.elements.storyKey.disabled = !story;
+  }
+  function updateUsage() {
+    document.getElementById('fixtureUsage').textContent = `Example test step: Enter the customer details from fixture "${form.elements.name.value || 'valid_customer'}".`;
+  }
+  form.elements.scope.onchange = updateScope;
+  form.elements.name.oninput = updateUsage;
+  updateScope();
+  updateUsage();
   form.onsubmit = async (e) => {
     e.preventDefault();
     const v = Object.fromEntries(new FormData(form).entries());
-    let values; try { values = JSON.parse(v.values); } catch { toast('Values must be valid JSON', true); return; }
-    await act(() => api('/api/test-data', { method: 'PUT', body: { scope: v.scope, storyKey: v.storyKey.toUpperCase(), fixture: { name: v.name, description: v.description, values } } }), 'Fixture saved');
+    let values;
+    try { values = bulkMode ? bulkValues() : fieldValues(); } catch (err) { toast(err.message, true); return; }
+    const saved = await act(() => api('/api/test-data', { method: 'PUT', body: { scope: v.scope, storyKey: (v.storyKey || '').trim().toUpperCase(), fixture: { name: v.name, description: v.description, values } } }), 'Fixture saved');
+    if (saved && form.isConnected) {
+      fixtureDirty = false;
+      DATA = saved;
+      document.activeElement?.blur();
+      render();
+    }
   };
   document.querySelectorAll('[data-data-edit]').forEach((b) => { b.onclick = () => {
     const x = rows[Number(b.dataset.dataEdit)];
-    for (const [key, value] of Object.entries({ scope: x.scope, storyKey: x.storyKey, name: x.name, description: x.description, values: JSON.stringify(x.values, null, 2) })) form.elements[key].value = value;
-    form.scrollIntoView({ behavior: 'smooth' });
+    fixtureDirty = true;
+    for (const [key, value] of Object.entries({ scope: x.scope, storyKey: x.storyKey, name: x.name, description: x.description })) form.elements[key].value = value;
+    fieldRows.replaceChildren();
+    for (const [name, value] of Object.entries(x.values)) addField(name, value);
+    showMode(false);
+    updateScope();
+    updateUsage();
+    form.elements.name.focus();
   }; });
   document.querySelectorAll('[data-data-remove]').forEach((b) => { b.onclick = async () => {
     const x = rows[Number(b.dataset.dataRemove)];
-    if (confirm(`Remove test data ${x.name}?`)) await act(() => api('/api/test-data/remove', { method: 'POST', body: { scope: x.scope, storyKey: x.storyKey, name: x.name } }), 'Fixture removed');
+    if (!confirm(`Remove test data ${x.name}?`)) return;
+    const saved = await act(() => api('/api/test-data/remove', { method: 'POST', body: { scope: x.scope, storyKey: x.storyKey, name: x.name } }), 'Fixture removed');
+    if (saved && form.isConnected && fixtureDirty) b.closest('tr').hidden = true;
   }; });
 }
 
 // ── shared: task logs, Claude line ─────────────────────────────────────────
-let CLAUDE = null, RUN = null, SETUP = null, DATA = null, bugDraft = {}, JIRA_TEST = null, MOBILE_CHECK = null;
+let CLAUDE = null, RUN = null, SETUP = null, DATA = null, bugDraft = {}, openBugDrafts = new Set(), JIRA_TEST = null, MOBILE_CHECK = null;
 function claudeLine() {
   const el = document.getElementById('claudeLine'); if (!el || !CLAUDE) return;
   const a = CLAUDE.auth || {};
@@ -1026,13 +1305,16 @@ function openProject(id, sub = '') { setProject(id); location.hash = `#/${sub}`;
 function renderRun() {
   const v = RUN; const s = v.summary || {};
   const cases = s.testCases || [];
-  const failed = cases.filter((t) => ['failed', 'blocked', 'flaky'].includes(t.status));
+  const retry = v.retry || { failed: 0, cases: [], unresolved: [] };
   const drafts = v.drafts || [];
   const plan = v.plan;
   $app.innerHTML = `<div class="row spread"><div><h1>${esc(s.title || v.runId)}</h1><p class="sub" style="margin:0"><span class="mono">${esc(v.runId)}</span>${s.run && s.run.environment ? ` · ${esc(s.run.environment)}` : ''}</p></div>
-      <div class="row"><a class="btn primary" target="_blank" href="${fileUrl(`executions/${v.runId}/extent-report.html`)}">Report dashboard ↗</a>${failed.length ? `<button class="btn" id="rerunBtn">Re-run ${failed.length} failed</button>` : ''}<button class="btn" id="adHocBtn">Ad hoc follow-up</button>${pwBtn()}</div></div>
+      <div class="row"><a class="btn primary" target="_blank" href="${fileUrl(`executions/${v.runId}/extent-report.html`)}">Report dashboard ↗</a>${retry.failed ? `<button class="btn" id="rerunBtn" ${retry.unresolved.length ? 'disabled' : ''}>Retry failed cases</button>` : ''}<button class="btn" id="adHocBtn">Ad hoc follow-up</button>${pwBtn()}</div></div>
     <div class="card" style="margin:16px 0"><div class="row spread"><h2>Test cases</h2>${countsBar(s.summary)}</div>
-      ${cases.length ? scenarioTable(v.scenarios, { filing: true }) : '<p class="muted">No scenario data.</p>'}</div>
+      ${cases.length ? scenarioTable(v.scenarios, { filing: true }) : '<p class="muted">No scenario data.</p>'}
+      ${retry.failed ? `<details class="case" data-run-details="retry"><summary>${retry.unresolved.length ? 'Retry unavailable · failed cases could not be matched' : `Retry scope · ${plural(retry.cases.length, 'case')}${retry.cases.length > retry.failed ? ' including stateful chain cases' : ''}`}</summary><ul>${(retry.unresolved.length ? retry.unresolved : retry.cases).map((r) => `<li>${esc(r.name)} <span class="mono muted">${esc(r.spec || '')}${r.n ? `#${r.n}` : ''}</span>${r.stateful ? ' · stateful chain' : ''}</li>`).join('')}</ul></details>` : ''}
+      <details class="case" data-run-details="raw"><summary>Raw run artifacts</summary><div class="row"><a target="_blank" href="${fileUrl(`executions/${v.runId}/report.md`)}">Run report</a><a target="_blank" href="${fileUrl(`executions/${v.runId}/run-summary.json`)}">Run summary (JSON)</a></div></details>
+      ${s.run?.hub?.sourceRunId ? `<a href="#/run/${encodeURIComponent(s.run.hub.sourceRunId)}">Original run</a>` : ''}</div>
     <div class="stage-body"><div>
       <div class="card"><div class="row spread"><h2>File defects on Jira</h2>${v.defects.length ? `<button class="btn ${drafts.length ? '' : 'primary'}" id="draftBtn" ${v.running ? 'disabled' : ''}>${v.running ? 'Drafting…' : drafts.length || v.status === 'failed' ? 'Draft again' : `Draft ${plural(v.defects.length, 'bug report')}`}</button>` : ''}</div>
         ${drafts.length && (JIRA_CHOICES?.error || JIRA_CHOICES?.linkTypeError || JIRA_CHOICES?.assigneeError) ? `<div class="banner warn">Some Jira choices could not be loaded: ${esc(JIRA_CHOICES.error || JIRA_CHOICES.linkTypeError || JIRA_CHOICES.assigneeError)} <button class="btn small" id="bugChoicesRetry">Retry</button></div>` : ''}
@@ -1050,11 +1332,17 @@ function bugCard(d, v) {
   const choices = JIRA_CHOICES && !JIRA_CHOICES.error ? JIRA_CHOICES : null;
   const assigned = f('assigneeAccountId') || (choices && f('assignedTo') && choices.assignees.find((u) => u.emailAddress && u.emailAddress.toLowerCase() === String(f('assignedTo')).toLowerCase())?.accountId) || '';
   const layer = d.recommendation?.layer || 'unknown';
-  return `<details class="case" ${d.include ? 'open' : ''}><summary><input type="checkbox" data-inc="${d.n}" ${d.include ? 'checked' : ''} onclick="event.stopPropagation()"><span style="flex:1"><b>${esc(f('title'))}</b></span><span class="pill ${layer === 'frontend' ? 'running' : layer === 'backend' ? 'warn' : ''}">${esc(layer === 'frontend' ? 'Frontend' : layer === 'backend' ? 'Backend' : 'Unknown')}</span><span class="pill">${esc(f('priority'))}</span></summary>
+  const priorityError = v.plan?.bugs.find((bug) => bug.n === d.n)?.out.blocked?.find((entry) => entry.field === 'priority');
+  const priority = f('priority');
+  const priorities = priorityError?.allowedValues || choices?.bugPriorities || [];
+  const available = priorities.includes(priority) ? priorities : [priority, ...priorities];
+  const assignee = choices?.assignees.find((user) => user.accountId === assigned)?.displayName;
+  return `<details class="case" data-bug-card="${d.n}" ${openBugDrafts.has(d.n) || priorityError ? 'open' : ''}><summary><input type="checkbox" data-inc="${d.n}" ${d.include ? 'checked' : ''} onclick="event.stopPropagation()"><span style="flex:1"><b>${esc(f('title'))}</b></span><span class="pill ${layer === 'frontend' ? 'running' : layer === 'backend' ? 'warn' : ''}">${esc(layer === 'frontend' ? 'Frontend' : layer === 'backend' ? 'Backend' : 'Unknown source')}</span><span class="pill">${esc(assignee || (assigned ? f('assignedTo') || assigned : 'Unassigned'))}</span><span class="pill ${priorityError ? 'failed' : ''}">${esc(priority)}</span></summary>
     <div class="body" style="padding-left:12px">${d.recommendation ? `<p class="muted">${esc(d.recommendation.reason)} · ${esc(d.recommendation.confidence)} confidence.</p>` : ''}<form class="formgrid" data-bug="${d.n}">
       <label class="f" style="grid-column:1/-1">Title<input type="text" name="title" value="${esc(f('title'))}"></label>
       <label class="f">Story to link to<span>Jira key</span><input type="text" name="parentStoryId" value="${esc(f('parentStoryId'))}" placeholder="PROJ-123"></label>
-      <label class="f">Priority<select name="priority">${['Highest', 'High', 'Medium', 'Low', 'Lowest'].map((p) => `<option ${f('priority') === p ? 'selected' : ''}>${p}</option>`).join('')}</select></label>
+      <label class="f">Priority${priorities.length ? `<select name="priority" ${priorityError ? `aria-invalid="true" aria-describedby="priority-error-${d.n}"` : ''}>${available.map((p) => `<option value="${esc(p)}" ${priority === p ? 'selected' : ''}>${esc(p)}${priorities.includes(p) ? '' : ' (unavailable)'}</option>`).join('')}</select>` : `<input name="priority" value="${esc(priority)}" ${priorityError ? `aria-invalid="true" aria-describedby="priority-error-${d.n}"` : ''}>`}
+      ${priorityError ? `<span class="field-error" id="priority-error-${d.n}" role="alert">${esc(priorityError.message || priorityError.reason)}</span>` : ''}</label>
       <label class="f">Severity<span>your Jira's values, e.g. Major</span><input type="text" name="severity" list="sevList" value="${esc(f('severity'))}"><datalist id="sevList">${['Critical', 'Major', 'High', 'Medium', 'Minor', 'Low'].map((x) => `<option value="${x}">`).join('')}</datalist></label>
       <label class="f">Assignee<span>Users assignable in this project</span><select name="assigneeAccountId" ${choices ? '' : 'disabled'}><option value="" ${!assigned ? 'selected' : ''}>Unassigned</option>${choices ? choices.assignees.map((u) => `<option value="${esc(u.accountId)}" ${assigned === u.accountId ? 'selected' : ''}>${esc(u.displayName)} · ${esc(u.emailAddress || u.accountId.slice(-6))}</option>`).join('') : ''}</select></label>
       <label class="f">Link type<select name="linkType" ${choices && !choices.linkTypeError ? '' : 'disabled'}><option value="">— choose —</option>${choices ? choices.linkTypes.map((x) => `<option value="${esc(x.name)}" ${f('linkType') === x.name ? 'selected' : ''}>${esc(x.name)}</option>`).join('') : ''}</select></label>
@@ -1083,14 +1371,22 @@ function wireRun(v) {
     if (r) location.hash = `#/story/${encodeURIComponent(r.key)}`;
   };
   const rr = document.getElementById('rerunBtn');
-  if (rr) rr.onclick = async () => { const r = await act(() => api(`/api/runs/${encodeURIComponent(v.runId)}/rerun-failed`, { method: 'POST', body: {} }), 'Re-run started'); if (r) location.hash = `#/story/${encodeURIComponent(r.key)}`; };
+  if (rr) rr.onclick = async () => {
+    rr.disabled = true;
+    const r = await act(() => api(`/api/runs/${encodeURIComponent(v.runId)}/rerun-failed`, { method: 'POST', body: { cases: v.retry.cases.map((r) => r.id) } }), 'Retry started');
+    if (r) location.hash = `#/story/${encodeURIComponent(r.key)}`;
+    else rr.disabled = false;
+  };
   const db = document.getElementById('draftBtn');
   if (db) db.onclick = () => act(() => api(`/api/runs/${encodeURIComponent(v.runId)}/bugs/draft`, { method: 'POST', body: {} }), 'Drafting bugs');
   document.querySelectorAll('[data-inc]').forEach((c) => { c.onchange = () => act(() => api(`/api/runs/${encodeURIComponent(v.runId)}/bugs/${c.dataset.inc}`, { method: 'PUT', body: { include: c.checked } })); });
+  document.querySelectorAll('[data-bug-card]').forEach((card) => {
+    card.ontoggle = () => { if (card.open) openBugDrafts.add(Number(card.dataset.bugCard)); else openBugDrafts.delete(Number(card.dataset.bugCard)); };
+  });
   document.querySelectorAll('form[data-bug]').forEach((f) => {
     const n = f.dataset.bug;
     f.oninput = f.onchange = () => { const o = Object.fromEntries(new FormData(f).entries()); o.steps = o.steps.split('\n'); bugDraft[n] = o; };
-    f.onsubmit = async (e) => { e.preventDefault(); const o = Object.fromEntries(new FormData(f).entries()); o.steps = o.steps.split('\n'); const r = await act(() => api(`/api/runs/${encodeURIComponent(v.runId)}/bugs/${n}`, { method: 'PUT', body: o }), 'Saved'); if (r) delete bugDraft[n]; };
+    f.onsubmit = async (e) => { e.preventDefault(); const o = Object.fromEntries(new FormData(f).entries()); o.steps = o.steps.split('\n'); const r = await act(() => api(`/api/runs/${encodeURIComponent(v.runId)}/bugs/${n}`, { method: 'PUT', body: o }), 'Saved'); if (r) { delete bugDraft[n]; render(); } };
   });
   const vb = document.getElementById('bugValBtn');
   if (vb) vb.onclick = async () => {
@@ -1108,47 +1404,89 @@ function wireRun(v) {
   const retry = document.getElementById('bugChoicesRetry');
   if (retry) retry.onclick = () => { JIRA_CHOICES = null; refresh(); };
   const fb = document.getElementById('bugFileBtn');
-  if (fb) fb.onclick = () => { if (confirm(`File ${v.plan.bugs.length} bugs on Jira now?`)) act(() => api(`/api/runs/${encodeURIComponent(v.runId)}/bugs/file`, { method: 'POST', body: { approve: true, planHash: v.plan.hash } }), 'Bugs filed'); };
+  if (fb) fb.onclick = async () => {
+    if (!confirm(`File ${v.plan.bugs.length} bugs on Jira now?`)) return;
+    fb.disabled = true;
+    const filed = await act(() => api(`/api/runs/${encodeURIComponent(v.runId)}/bugs/file`, { method: 'POST', body: { approve: true, planHash: v.plan.hash } }));
+    if (filed) toast(filed.every((bug) => bug.ok) ? 'Bugs filed on Jira' : 'Jira filing needs attention', filed.some((bug) => !bug.ok));
+    else fb.disabled = false;
+  };
 }
 
 // ── Setup (per project) ────────────────────────────────────────────────────
+const SETUP_PATHS = {
+  existing: { label: 'Run existing tests', action: 'Open suites', href: '#/suites', detail: 'Run browser specs already in this project.', sections: ['project-files', 'project-settings', 'browser', 'claude'] },
+  jira: { label: 'Design tests from Jira', action: 'Open stories', href: '#/stories', detail: 'Review a story and design test cases.', sections: ['project-files', 'project-settings', 'secrets', 'claude'] },
+  mobile: { label: 'Test a mobile app', action: 'Open mobile setup', href: '#/setup/mobile', detail: 'Configure a simulator or emulator and an app build.', sections: ['project-files', 'mobile-target', 'claude'] },
+};
+const setupPathKey = () => `qaPilotSetupPath:${PID}`;
+const lastStoryKey = () => `qaPilotLastStory:${PID}`;
+const mobileCheckKey = () => `qaPilotMobileReady:${PID}`;
+let showAllSetup = false;
+function setupReadiness(goal, s) {
+  const claudeReady = Boolean(CLAUDE?.auth?.loggedIn);
+  const checks = [{ ok: s.initialized, label: 'Create project files', section: 'project-files' }];
+  if (goal === 'existing') {
+    checks.push({ ok: s.portalUrl || OV.settings.targetUrl, label: 'Set the app URL', section: 'project-settings' },
+      { ok: s.playwright, label: 'Install the browser', section: 'browser' },
+      { ok: (OV.suites || []).length, label: 'Add a spec under test/', href: '#/suites' });
+  }
+  if (goal === 'jira') {
+    checks.push({ ok: s.jira.configured, label: 'Set the Jira site and project', section: 'project-settings' },
+      { ok: s.jira.email && s.jira.token, label: 'Save Jira credentials', section: 'secrets' });
+  }
+  if (goal === 'mobile') checks.push({ ok: localStorage.getItem(mobileCheckKey()) === 'ready', label: 'Configure the mobile target and check readiness', section: 'mobile-target' });
+  checks.push({ ok: claudeReady, label: 'Sign in to Claude', href: '#/projects' });
+  return { checks, next: checks.find((check) => !check.ok) };
+}
+function setupPathsHtml(title, goal) {
+  return `<section class="card" style="margin-bottom:14px"><h2>${title}</h2><div class="formgrid">${Object.entries(SETUP_PATHS).map(([id, path]) =>
+    `<div><a class="btn ${goal === id ? 'primary' : ''}" href="#/setup/${id}" ${goal === id ? 'aria-current="true"' : ''}>${path.label}</a><p class="muted" style="margin:6px 0 0">${path.detail}</p></div>`).join('')}</div></section>`;
+}
 function renderSetup() {
   const S = SETUP; const s = S.status; const q = S.quick; const st = OV.settings; const T = S.tasks || {};
-  const step = (n, ok, title, body) => `<div class="card" style="margin-bottom:12px"><div class="row spread"><h2 style="margin:0">${n}. ${title}</h2>${ok ? '<span class="pill done">Done</span>' : '<span class="pill waiting">To do</span>'}</div><div style="margin-top:10px">${body}</div></div>`;
+  const savedGoal = localStorage.getItem(setupPathKey());
+  const path = SETUP_PATHS[savedGoal];
+  const goal = Object.hasOwn(SETUP_PATHS, savedGoal) ? savedGoal : null;
+  const ready = goal ? setupReadiness(goal, s) : null;
+  const step = (id, title, body) => `<section id="${id}" data-setup-section class="card" style="margin-bottom:12px" tabindex="-1"><h2 style="margin:0">${title}</h2><div style="margin-top:10px">${body}</div></section>`;
   const tbtn = (name, label, primary) => `<button class="btn ${primary ? 'primary' : ''}" data-task="${name}">${label}</button>`;
-  $app.innerHTML = `<div class="page-header"><div><h1>Setup</h1><p class="sub">Everything this project needs, in order.<span class="project-path"> <span class="mono">${esc(s.projectRoot)}</span></span></p></div></div>
-    ${step(1, s.initialized && s.git, 'Create the project files', `<p class="muted" style="margin-top:0">Sets up git and the starter folders: test/, config/, environments/, integration/, executions/ and a keys-only .env.</p>
+  $app.innerHTML = `<div class="page-header"><div><h1>Setup</h1><p class="sub">Set up the tools for the task you want to do.<span class="project-path"> <span class="mono">${esc(s.projectRoot)}</span></span></p></div></div>
+    ${setupPathsHtml('What do you want to do?', goal)}
+    ${ready ? `<section class="card" id="setupReadiness" style="margin-bottom:14px" aria-live="polite"><h2>${path.label}</h2><ul>${ready.checks.map((check) => `<li><span class="pill ${check.ok ? 'done' : 'waiting'}">${check.ok ? 'Ready' : 'To do'}</span> ${check.label}</li>`).join('')}</ul>
+      ${ready.next ? (ready.next.href ? `<a class="btn primary" href="${ready.next.href}">${ready.next.label}</a>` : `<button class="btn primary" type="button" id="setupNext" data-section="${ready.next.section}">${ready.next.label}</button>`) : (goal === 'mobile' ? '<p>Run <code>/execute-mobile-test</code> in Claude from this project folder.</p>' : `<a class="btn primary" href="${path.href}">${path.action}</a>`)}</section>` : ''}
+    ${step('project-files', 'Project files', `<p class="muted" style="margin-top:0">Sets up git and the starter folders: test/, config/, environments/, integration/, executions/ and a keys-only .env.</p>
       <div class="row">${tbtn('init', s.initialized ? 'Run again (never overwrites)' : 'Create project files', !s.initialized)}${s.git ? '' : tbtn('git', 'Only git init')}</div>${taskBox('init', T.init)}`)}
-    ${step(2, s.jira.configured && !!s.portalUrl, 'Project settings', `<form id="qs" class="formgrid">
+    ${step('project-settings', 'Project settings', `<form id="qs" class="formgrid">
       <label class="f">Project name<input type="text" name="name" value="${esc(q.name)}"></label>
-      <label class="f">App URL<span>the site under test</span><input type="url" name="portalUrl" value="${esc(q.portalUrl)}" placeholder="https://your-app.example.com"></label>
-      <label class="f">Environment name<input type="text" name="defaultEnvironment" value="${esc(q.defaultEnvironment)}"></label>
-      <label class="f">Jira site<span>your-company (from your-company.atlassian.net)</span><input type="text" name="jira.site" value="${esc(q.jira.site)}"></label>
-      <label class="f">Jira project key<input type="text" name="jira.project" value="${esc(q.jira.project)}" placeholder="PROJ"></label>
+      <label class="f" data-setup-field="existing">App URL<span>the site under test</span><input type="url" name="portalUrl" value="${esc(q.portalUrl)}" placeholder="https://your-app.example.com"></label>
+      <label class="f" data-setup-field="existing">Environment name<input type="text" name="defaultEnvironment" value="${esc(q.defaultEnvironment)}"></label>
+      <label class="f" data-setup-field="jira">Jira site<span>your-company (from your-company.atlassian.net)</span><input type="text" name="jira.site" value="${esc(q.jira.site)}"></label>
+      <label class="f" data-setup-field="jira">Jira project key<input type="text" name="jira.project" value="${esc(q.jira.project)}" placeholder="PROJ"></label>
       <details style="grid-column:1/-1"><summary>Advanced project options</summary><div class="formgrid" style="padding-top:10px">
-      <label class="f">Login mode<select name="loginMode"><option value="session" ${q.loginMode === 'session' ? 'selected' : ''}>Reuse the login (faster)</option><option value="fresh" ${q.loginMode === 'fresh' ? 'selected' : ''}>Log in every test</option></select></label>
-      <label class="f">Story issue type<span>default Story</span><input type="text" name="jira.storyType" value="${esc(q.jira.storyType)}" placeholder="Story"></label>
-      <label class="f">Acceptance criteria field<span>optional, e.g. customfield_10050</span><input type="text" name="jira.acceptanceCriteriaField" value="${esc(q.jira.acceptanceCriteriaField)}"></label>
-      <label class="f">Default assignee email<input type="text" name="jira.assignee" value="${esc(q.jira.assignee)}"></label>
-      <label class="f">Bug link type<span>e.g. Relates</span><input type="text" name="jira.bugLinkType" value="${esc(q.jira.bugLinkType)}"></label>
-      <label class="f">Frontend developer email<input type="email" name="jira.developers.frontend" value="${esc(q.jira.developers.frontend)}"></label>
-      <label class="f">Backend developer email<input type="email" name="jira.developers.backend" value="${esc(q.jira.developers.backend)}"></label>
+      <label class="f" data-setup-field="existing">Login mode<select name="loginMode"><option value="session" ${q.loginMode === 'session' ? 'selected' : ''}>Reuse the login (faster)</option><option value="fresh" ${q.loginMode === 'fresh' ? 'selected' : ''}>Log in every test</option></select></label>
+      <label class="f" data-setup-field="jira">Story issue type<span>default Story</span><input type="text" name="jira.storyType" value="${esc(q.jira.storyType)}" placeholder="Story"></label>
+      <label class="f" data-setup-field="jira">Acceptance criteria field<span>optional, e.g. customfield_10050</span><input type="text" name="jira.acceptanceCriteriaField" value="${esc(q.jira.acceptanceCriteriaField)}"></label>
+      <label class="f" data-setup-field="jira">Default assignee email<input type="text" name="jira.assignee" value="${esc(q.jira.assignee)}"></label>
+      <label class="f" data-setup-field="jira">Bug link type<span>e.g. Relates</span><input type="text" name="jira.bugLinkType" value="${esc(q.jira.bugLinkType)}"></label>
+      <label class="f" data-setup-field="jira">Frontend developer email<input type="email" name="jira.developers.frontend" value="${esc(q.jira.developers.frontend)}"></label>
+      <label class="f" data-setup-field="jira">Backend developer email<input type="email" name="jira.developers.backend" value="${esc(q.jira.developers.backend)}"></label>
       </div></details>
       <div class="row" style="grid-column:1/-1"><button class="btn primary" ${s.initialized ? '' : 'disabled'}>Save settings</button><button class="btn" type="button" id="wizBtn" ${s.initialized ? '' : 'disabled'}>Open the full setup wizard ↗</button><span class="muted" style="font-size:12px">The wizard covers test users, more environments and the knowledge base.</span></div></form>
       ${q.hasAzure && q.jira.site ? '<div class="banner warn" style="margin-top:10px">This project also has an Azure DevOps block — a project uses one tracker. Remove the azure block from config/project.json, or use the wizard\'s tracker question.</div>' : ''}`)}
-    ${step(3, s.jira.email && s.jira.token, 'Secrets', `<p class="muted" style="margin-top:0">Typed here, saved only to this project's <span class="mono">.env</span>. The hub never shows a saved value — only whether it is set.${s.envGitignored ? '' : ' <b style="color:var(--bad)">.env is not in .gitignore — run step 1 first.</b>'}</p>
+    ${step('secrets', 'Secrets', `<p class="muted" style="margin-top:0">Typed here, saved only to this project's <span class="mono">.env</span>. The hub never shows a saved value — only whether it is set.${s.envGitignored ? '' : ' <b style="color:var(--bad)">.env is not in .gitignore — create the project files first.</b>'}</p>
       <div class="table-scroll"><table><tbody>${S.secrets.map((x) => `<tr><td><b class="mono">${esc(x.name)}</b><div class="muted" style="font-size:12px">${esc(x.hint)}</div></td><td>${x.set ? '<span class="pill done">set</span>' : '<span class="pill waiting">not set</span>'}</td>
         <td><form class="row" data-secret="${esc(x.name)}"><input type="password" autocomplete="new-password" placeholder="${x.set ? 'replace value' : 'value'}" style="width:220px" aria-label="New value for ${esc(x.name)}"><button class="btn small">Save</button></form></td></tr>`).join('')}</tbody></table></div>
       <div class="row" style="margin-top:10px"><button class="btn" id="jiraTest" ${s.jira.configured && s.jira.token ? '' : 'disabled'}>Test Jira connection</button><span id="jiraRes">${JIRA_TEST || ''}</span></div>`)}
-    ${step(4, s.playwright, 'Browser for tests', `<p class="muted" style="margin-top:0">Installs the test browser driver into this project (about 100 MB, once).</p>${tbtn('browser', s.playwright ? 'Reinstall' : 'Install browser', !s.playwright)}${taskBox('browser', T.browser)}`)}
-    <div class="card" style="margin-bottom:12px"><h2>Mobile simulator (optional)</h2><p class="muted">Configure one app and simulator, then check Appium and the platform tools. Claude runs mobile specs through <span class="mono">/execute-mobile-test</span>.</p>
+    ${step('browser', 'Browser for tests', `<p class="muted" style="margin-top:0">Installs the test browser driver into this project (about 100 MB, once).</p>${tbtn('browser', s.playwright ? 'Reinstall' : 'Install browser', !s.playwright)}${taskBox('browser', T.browser)}`)}
+    <section id="mobile-target" data-setup-section class="card" style="margin-bottom:12px" tabindex="-1"><h2>Mobile simulator</h2><p class="muted">Configure one app and simulator, then check Appium and the platform tools. Claude runs mobile specs through <span class="mono">/execute-mobile-test</span>.</p>
       <form id="mobileForm" class="formgrid"><label class="f">Platform<select name="platformName"><option value="">Not configured</option><option value="Android" ${q.mobile.platformName === 'Android' ? 'selected' : ''}>Android</option><option value="iOS" ${q.mobile.platformName === 'iOS' ? 'selected' : ''}>iOS</option></select></label>
       <label class="f">Simulator or emulator name<input name="deviceName" value="${esc(q.mobile.deviceName)}" placeholder="iPhone 16 or emulator-5554"></label>
       <label class="f" style="grid-column:1/-1">App build path<input name="app" value="${esc(q.mobile.app)}" placeholder="/absolute/path/to/app.apk or app.app"></label>
       <details style="grid-column:1/-1"><summary>Already installed app</summary><div class="formgrid"><label class="f">iOS bundle ID<input name="bundleId" value="${esc(q.mobile.bundleId)}"></label><label class="f">Android package<input name="appPackage" value="${esc(q.mobile.appPackage)}"></label><label class="f">Android activity<input name="appActivity" value="${esc(q.mobile.appActivity)}"></label></div></details>
-      <div class="row" style="grid-column:1/-1"><button class="btn">Save mobile target</button><button class="btn" type="button" id="mobileCheck">Check readiness</button><span id="mobileResult" class="muted">${MOBILE_CHECK ? esc(MOBILE_CHECK) : ''}</span></div></form></div>
-    ${step(5, s.permissions, 'Claude Code permissions', `<p class="muted" style="margin-top:0">Adds the plugin's recommended rules to <span class="mono">.claude/settings.json</span>: test commands allowed, secret files and app source protected.</p><button class="btn ${s.permissions ? '' : 'primary'}" id="permBtn">${s.permissions ? 'Applied — apply again' : 'Apply recommended permissions'}</button>`)}
-    ${step(6, !!(CLAUDE && CLAUDE.auth && CLAUDE.auth.loggedIn), 'Claude', `<p class="muted" style="margin-top:0">Background steps use your Claude Code login. Manage it on the <a href="#/projects">Projects</a> page.</p>
+      <div class="row" style="grid-column:1/-1"><button class="btn">Save mobile target</button><button class="btn" type="button" id="mobileCheck">Check readiness</button><span id="mobileResult" class="muted" role="status">${MOBILE_CHECK ? esc(MOBILE_CHECK) : ''}</span></div></form></section>
+    ${step('permissions', 'Claude Code permissions', `<p class="muted" style="margin-top:0">Adds the plugin's recommended rules to <span class="mono">.claude/settings.json</span>: test commands allowed, secret files and app source protected.</p><button class="btn ${s.permissions ? '' : 'primary'}" id="permBtn">${s.permissions ? 'Applied — apply again' : 'Apply recommended permissions'}</button>`)}
+    ${step('claude', 'Claude', `<p class="muted" style="margin-top:0">Background steps use your Claude Code login. Manage it on the <a href="#/projects">Projects</a> page.</p>
       <form id="setForm" class="formgrid">
       
       <label class="f">Budget per step (USD)<input type="number" step="0.5" min="0.5" max="100" name="maxBudgetUsd" value="${esc(st.maxBudgetUsd)}"></label>
@@ -1165,10 +1503,27 @@ function renderSetup() {
           <td><select data-phase="${esc(k)}" data-f="effort">${OV.efforts.map((e) => `<option value="${esc(e)}" ${e === (cur.effort || '') ? 'selected' : ''}>${esc(e || 'model default')}</option>`).join('')}</select></td></tr>`;
       }).join('')}</tbody></table></div>
       <div class="row" style="margin-top:10px"><button class="btn primary">Save models</button><button class="btn" type="button" id="modelsReset">Reset to recommended</button></div></form>`)}
-    <div class="card"><div class="row spread"><div><h2 style="margin:0">Keep this project current</h2><p class="muted" style="margin:4px 0 0">After a QA Pilot update, migrate this project's files to the new conventions. Needs a clean git tree.</p></div>${tbtn('migrate', 'Migrate project files')}</div>${taskBox('migrate', T.migrate)}</div>`;
-  wireSetup();
+    <div id="maintenance" data-setup-section class="card"><div class="row spread"><div><h2 style="margin:0">Keep this project current</h2><p class="muted" style="margin:4px 0 0">After a QA Pilot update, migrate this project's files to the new conventions. Needs a clean git tree.</p></div>${tbtn('migrate', 'Migrate project files')}</div>${taskBox('migrate', T.migrate)}</div>
+    <button class="btn small" type="button" id="allSetup" style="margin-top:8px" aria-expanded="false">Show all settings</button>`;
+  const sections = [...document.querySelectorAll('[data-setup-section]')];
+  const scopedFields = [...document.querySelectorAll('[data-setup-field]')];
+  const all = document.getElementById('allSetup');
+  if (all) {
+    const setVisible = (expanded) => {
+      showAllSetup = expanded;
+      for (const section of sections) section.hidden = !expanded && !path?.sections?.includes(section.id);
+      for (const field of scopedFields) field.hidden = !expanded && goal !== field.dataset.setupField;
+      all.setAttribute('aria-expanded', String(expanded));
+      all.textContent = expanded ? 'Hide additional settings' : 'Show all settings';
+    };
+    setVisible(showAllSetup);
+    all.onclick = () => setVisible(all.getAttribute('aria-expanded') !== 'true');
+  }
+  const next = document.getElementById('setupNext');
+  if (next) next.onclick = () => document.getElementById(next.dataset.section)?.focus();
+  wireSetup(q);
 }
-function wireSetup() {
+function wireSetup(q) {
   document.querySelectorAll('[data-task]').forEach((b) => { b.onclick = () => act(() => api(`/api/tasks/${b.dataset.task}`, { method: 'POST' }), 'Started'); });
   const qs = document.getElementById('qs');
   if (qs) qs.onsubmit = async (e) => {
@@ -1184,14 +1539,21 @@ function wireSetup() {
   };
   const mobileForm = document.getElementById('mobileForm');
   if (mobileForm) mobileForm.onsubmit = async (e) => {
-    e.preventDefault(); MOBILE_CHECK = null;
+    e.preventDefault(); MOBILE_CHECK = null; localStorage.removeItem(mobileCheckKey());
     const mobile = Object.fromEntries(new FormData(mobileForm).entries());
     await act(() => api('/api/quick-settings', { method: 'PUT', body: { defaultEnvironment: q.defaultEnvironment, mobile } }), 'Mobile target saved');
   };
   const mc = document.getElementById('mobileCheck');
   if (mc) mc.onclick = async () => {
     mc.disabled = true;
-    try { const r = await api('/api/mobile/preflight', { method: 'POST' }); MOBILE_CHECK = r.ready ? 'Ready for /execute-mobile-test in Claude' : `Missing: ${r.missing.join(', ')}`; }
+    const key = mobileCheckKey();
+    try {
+      const r = await api('/api/mobile/preflight', { method: 'POST' });
+      if (r.ready) localStorage.setItem(key, 'ready'); else localStorage.removeItem(key);
+      if (key !== mobileCheckKey()) return;
+      MOBILE_CHECK = r.ready ? 'Ready for /execute-mobile-test in Claude' : `Missing: ${r.missing.join(', ')}`;
+      render();
+    }
     catch (e) { MOBILE_CHECK = e.message; }
     const out = document.getElementById('mobileResult'); if (out) out.textContent = MOBILE_CHECK;
     mc.disabled = false;
@@ -1236,7 +1598,7 @@ const oldBanner = () => (VERSION && VERSION.outdated
   ? `<div class="banner warn" style="margin-bottom:14px"><b>You're using QA Pilot ${esc(VERSION.running)}, but ${esc(VERSION.newest)} is installed.</b> New features (and fixes) only appear after a restart: close this window or press Ctrl+C where the hub runs, then open it again with <span class="mono">/qa-pilot:hub</span> or the desktop launcher.</div>` : '');
 api('/api/version').then((v) => { VERSION = v; versionBanner(); render(); }).catch(() => {});
 connect();
-api('/api/claude').then((c) => { CLAUDE = c; claudeLine(); }).catch(() => {});
+api('/api/claude').then((c) => { CLAUDE = c; claudeLine(); if (view.name === 'setup' || view.name === 'overview') render(); }).catch(() => {});
 route();
 </script>
 </body>

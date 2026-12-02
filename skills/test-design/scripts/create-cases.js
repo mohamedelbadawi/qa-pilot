@@ -443,14 +443,14 @@ async function runJiraSpec(adapter, spec, args, cwd) {
       });
     }
   }
-  const ledger = (await new WritePlan(intents).execute()).map((entry, i) => ({
+  const ledger = (await new WritePlan(intents).execute({ includeHttpStatus: true })).map((entry, i) => ({
     ...entry, caseIndex: intents[i].caseIndex, title: spec.cases[intents[i].caseIndex].title,
   }));
   const allDone = ledger.every((l) => l.status === 'done');
   return {
     code: allDone ? 0 : 1,
     out: {
-      ok: allDone, mode: 'executed', ledger,
+      ok: allDone, mode: 'executed', ledger, linkType,
       created: { storyId: storyKey, testCases: createdCases },
       ...(cacheOut ? { cache: cacheOut } : {}),
     },

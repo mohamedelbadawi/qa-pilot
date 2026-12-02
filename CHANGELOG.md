@@ -2,6 +2,12 @@
 
 All notable changes to AgenTeX are documented here.
 
+## [0.37.0] — 2026-12-02
+### Changed
+- Hub setup now follows the selected task. Test data supports typed fields, secret references and bulk JSON. Case selection can be reviewed by acceptance criterion, including missing coverage and added UAT journeys.
+- Jira reviews show per-case creation and link outcomes. A failed link can be retried against its existing issue. Bug drafts show ownership, assignment and actionable priority errors.
+- Run results surface failed checks and evidence, preserve original runs on retest, and show historical cost and time when a comparable run is available.
+
 ## [0.36.5] — 2026-12-02
 ### Fixed
 - Jira Bug filing now refreshes stale field metadata when a cached priority check fails, so an available priority no longer blocks the dry run. Current Jira create metadata remains authoritative.

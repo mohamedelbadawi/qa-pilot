@@ -6,15 +6,21 @@ The Hub starts with `/agentex:hub`. It keeps story design, test runs, reports, a
 
 Gap review reads the Jira story, epic, links, and subtasks. After you answer its questions, case drafting uses a compact design brief with every acceptance criterion, answered clarification, relevant project convention, integration entry, and named test-data fixture. The Hub checks AC and answered-gap coverage, unknown references, duplicate titles, and cases without an expected result. These checks appear with the draft before Jira validation.
 
-**Check UAT journeys** is an optional second review on the Test cases step. It asks Claude to consider the story as an end-user journey, compares those journeys with the AC cases, and marks journeys with no complete match. Reviewers can add a missing journey to the case draft before creating anything on Jira. A UAT case cannot be added after Jira creation in the same story flow.
+**Check UAT journeys** is an optional second review on the Test cases step. It asks Claude to consider the story as an end-user journey, compares those journeys with the AC cases, and marks journeys with no complete match. Switch to **By acceptance criterion** to see cases and journeys together. Reviewers can add a missing journey to the case draft before creating anything on Jira. A UAT case cannot be added after Jira creation in the same story flow.
 
 ## Named test data
 
-Use **Test data** in the sidebar to add project fixtures or story overrides. A fixture has a lowercase handle, a short description, and JSON values. A story fixture with the same handle takes precedence over the project fixture. Use `{ "envSecret": "NAME" }` for passwords, tokens, and other secrets; the Hub refuses literal password or token fields. A test case that mentions a fixture handle receives only that fixture in its execution prompt.
+Use **Test data** in the sidebar to add project fixtures or story overrides. A fixture has a lowercase handle, a short description, and typed fields. Use **Edit bulk JSON** for nested data or pasting an existing fixture. A story fixture with the same handle takes precedence over the project fixture. Use `{ "envSecret": "NAME" }` for passwords, tokens, and other secrets; the Hub refuses literal password or token fields. A test case that mentions a fixture handle receives only that fixture in its execution prompt.
 
 ## Smoke and regression suites
 
 The **Suites** page still runs folders under `test/`. It also has named **smoke** and **regression** selections. Select scenarios from existing specs, save, and run. Membership lives in `test/suites.json` as scenario IDs (`test/folder/file.md#N`), so the original specs stay authoritative. Stateful specs must be selected as a whole. Named suites use one-session-per-spec or one-session-per-case mode; parallel mode cannot preserve exact scenario selection.
+
+## Reviewing Jira and run results
+
+Review the selected cases before approving a Jira create. If a case was created but its story link failed, use **Retry link** on its result row. The Hub checks the existing relationship before sending a link request.
+
+Run results group cases needing attention with their evidence. A targeted retest creates a separate run and includes the full chain for stateful cases. **Last comparable run** shows available historical measurements for matching settings and scope.
 
 ## Ad hoc and exploratory testing
 
