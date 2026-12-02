@@ -136,12 +136,13 @@ function runClaude(opts, { cwd, claudeBin = 'claude', spawn = nodeSpawn, env = p
         resolve({ ok: false, error: err, exitCode, costUsd: 0 });
         return;
       }
-      const costUsd = typeof final.total_cost_usd === 'number' ? final.total_cost_usd : 0;
+      const costReported = Number.isFinite(final.total_cost_usd) && final.total_cost_usd >= 0;
+      const costUsd = costReported ? final.total_cost_usd : 0;
       if (final.is_error || final.subtype !== 'success') {
-        resolve({ ok: false, error: clip(final.result || final.subtype || 'error', 600), exitCode, costUsd, result: final.result, usage: usageOf(final), toolCalls, outputs: topOutputs() });
+        resolve({ ok: false, error: clip(final.result || final.subtype || 'error', 600), exitCode, costUsd, costReported, result: final.result, usage: usageOf(final), toolCalls, outputs: topOutputs() });
         return;
       }
-      resolve({ ok: true, result: final.result, structured: final.structured_output, costUsd, exitCode, usage: usageOf(final), toolCalls, outputs: topOutputs() });
+      resolve({ ok: true, result: final.result, structured: final.structured_output, costUsd, costReported, exitCode, usage: usageOf(final), toolCalls, outputs: topOutputs() });
     };
     function handle(line) {
       const t = line.trim();
