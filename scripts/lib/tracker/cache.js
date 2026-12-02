@@ -20,7 +20,8 @@
 // the target type instead of emitting them blind. When the server rejects a
 // value despite the cache, consumers call liveFieldMap() for the real current
 // options (no error-prose parsing, no cache write, no auto-retry) and surface
-// them with cacheStale: true; the refresh stays the user's call.
+// them with cacheStale: true. Jira Bug filing also refreshes once when a cached
+// priority check fails, before presenting a field/value validation error.
 // List-picklist semantics credit: plugin PR #16's workItemTypeFields (harvested).
 const fs = require('node:fs');
 const path = require('node:path');
