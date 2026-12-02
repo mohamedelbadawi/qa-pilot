@@ -4,6 +4,8 @@
 
 ## QA Pilot Hub — everything in one place (0.31)
 
+New Hub workflows: [UAT review, test data, named smoke/regression suites, exploration, mobile readiness, and owner recommendations](./docs/hub-workflows.md).
+
 Open it with `/hub` in Claude Code, from a terminal (`node <plugin>/scripts/hub/server.js`, from any folder), or by double-clicking the desktop launcher the hub can create for you. It runs at http://127.0.0.1:7380 — only reachable from your machine, protected by a per-launch token.
 
 | Page | What you do there |
@@ -40,7 +42,7 @@ Needs a `jira` block in `config/project.json` and `JIRA_EMAIL` + `JIRA_API_TOKEN
 
 **Agentic QA for Claude Code — an agent plans, runs, and reports your tests so you don't click through them by hand.**
 
-[![Version](https://img.shields.io/badge/version-0.35.0-blue.svg)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.36.0-blue.svg)](./CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](./LICENSE)
 [![Claude Code Plugin](https://img.shields.io/badge/Claude%20Code-Plugin-8A2BE2.svg)](https://docs.anthropic.com/en/docs/claude-code)
 [![Playwright](https://img.shields.io/badge/Playwright-CLI-2EAD33.svg?logo=playwright&logoColor=white)](https://www.npmjs.com/package/@playwright/cli)

@@ -1,0 +1,31 @@
+# QA Pilot Hub workflows
+
+The Hub starts with `/hub`. It keeps story design, test runs, reports, and optional follow-up work in one project. Jira creation and bug filing still require review of the exact dry-run plan.
+
+## Story design and UAT
+
+Gap review reads the Jira story, epic, links, and subtasks. After you answer its questions, case drafting uses a compact design brief with every acceptance criterion, answered clarification, relevant project convention, integration entry, and named test-data fixture. The Hub checks AC and answered-gap coverage, unknown references, duplicate titles, and cases without an expected result. These checks appear with the draft before Jira validation.
+
+**Check UAT journeys** is an optional second review on the Test cases step. It asks Claude to consider the story as an end-user journey, compares those journeys with the AC cases, and marks journeys with no complete match. Reviewers can add a missing journey to the case draft before creating anything on Jira. A UAT case cannot be added after Jira creation in the same story flow.
+
+## Named test data
+
+Use **Test data** in the sidebar to add project fixtures or story overrides. A fixture has a lowercase handle, a short description, and JSON values. A story fixture with the same handle takes precedence over the project fixture. Use `{ "envSecret": "NAME" }` for passwords, tokens, and other secrets; the Hub refuses literal password or token fields. A test case that mentions a fixture handle receives only that fixture in its execution prompt.
+
+## Smoke and regression suites
+
+The **Suites** page still runs folders under `test/`. It also has named **smoke** and **regression** selections. Select scenarios from existing specs, save, and run. Membership lives in `test/suites.json` as scenario IDs (`test/folder/file.md#N`), so the original specs stay authoritative. Stateful specs must be selected as a whole. Named suites use one-session-per-spec or one-session-per-case mode; parallel mode cannot preserve exact scenario selection.
+
+## Ad hoc and exploratory testing
+
+On a finished run, **Ad hoc follow-up** starts a focused browser charter using failed, blocked, warning, or flaky cases as context. It does not feed passed cases back into the prompt. **Explore platform** on the Test runs page starts a broader charter. Both limit the agent to 12 meaningful browser actions, require observed evidence for findings, and write `exploration.md` beside the usual run summary and report. The new run appears in Test runs and its defects can go through the normal Jira approval flow.
+
+## Mobile simulator
+
+The optional **Mobile simulator** setup card stores an Android or iOS target in the active environment's `mobile` block. **Check readiness** reports Appium, platform tools, device name, and app build or installed-app identifier. When ready, run mobile specs with `/execute-mobile-test` in Claude; the mobile skill retains its device reset safeguards and evidence rules. The Hub does not launch mobile runs in the background.
+
+## Bug ownership and token use
+
+Advanced project settings accept frontend and backend developer emails. Bug drafts use structured defect evidence, then make a conservative layer and owner recommendation. Unclear findings remain `unknown`; the reviewer can change the assignee before the Jira dry run.
+
+The Hub records prompt character count, model, token usage, tool calls, duration, and cost where Claude reports them. Compare these per accepted case and per reproducible defect across similar stories; cache-read tokens are reported separately from fresh input and cache writes.
