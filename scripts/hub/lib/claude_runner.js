@@ -87,8 +87,9 @@ function describeEvent(ev) {
       .map((c) => `⚠ tool error: ${clip(typeof c.content === 'string' ? c.content : JSON.stringify(c.content), 240)}`);
   }
   if (ev.type === 'result') {
-    const cost = typeof ev.total_cost_usd === 'number' ? ` · $${ev.total_cost_usd.toFixed(3)}` : '';
-    return [ev.is_error ? `✖ Claude stopped with an error: ${clip(ev.result, 400)}${cost}` : `✔ Claude finished${cost}`];
+    const usage = usageOf(ev);
+    const tokens = usage ? ` · ${usage.input + usage.output + usage.cacheRead + usage.cacheWrite} tokens` : '';
+    return [ev.is_error ? `✖ Claude stopped with an error: ${clip(ev.result, 400)}${tokens}` : `✔ Claude finished${tokens}`];
   }
   return [];
 }
@@ -98,7 +99,8 @@ function describeEvent(ev) {
 // onLine(text) receives each readable log line as it happens.
 // Token counts from the final result event (what the run actually used).
 function usageOf(final) {
-  const u = (final && final.usage) || {};
+  const u = final?.usage;
+  if (!u || !Number.isFinite(u.input_tokens) || !Number.isFinite(u.output_tokens)) return null;
   const n = (k) => (Number.isFinite(u[k]) ? u[k] : 0);
   return { input: n('input_tokens'), cacheWrite: n('cache_creation_input_tokens'), cacheRead: n('cache_read_input_tokens'), output: n('output_tokens'), turns: Number.isFinite(final && final.num_turns) ? final.num_turns : null };
 }
@@ -139,10 +141,10 @@ function runClaude(opts, { cwd, claudeBin = 'claude', spawn = nodeSpawn, env = p
       const costReported = Number.isFinite(final.total_cost_usd) && final.total_cost_usd >= 0;
       const costUsd = costReported ? final.total_cost_usd : 0;
       if (final.is_error || final.subtype !== 'success') {
-        resolve({ ok: false, error: clip(final.result || final.subtype || 'error', 600), exitCode, costUsd, costReported, result: final.result, usage: usageOf(final), toolCalls, outputs: topOutputs() });
+        resolve({ ok: false, error: clip(final.result || final.subtype || 'error', 600), exitCode, costUsd, result: final.result, usage: usageOf(final), toolCalls, outputs: topOutputs() });
         return;
       }
-      resolve({ ok: true, result: final.result, structured: final.structured_output, costUsd, costReported, exitCode, usage: usageOf(final), toolCalls, outputs: topOutputs() });
+      resolve({ ok: true, result: final.result, structured: final.structured_output, costUsd, exitCode, usage: usageOf(final), toolCalls, outputs: topOutputs() });
     };
     function handle(line) {
       const t = line.trim();

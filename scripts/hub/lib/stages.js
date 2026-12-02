@@ -185,13 +185,13 @@ function createPipeline({ store, emit = () => {}, claudeBin = 'claude', spawn, e
       jobs.delete(key);
       const used = { model: pick.model || null, effort: pick.effort || null, promptChars: String(opts.prompt || '').length, ...(r.usage ? { usage: r.usage } : {}), ...(Number.isFinite(r.toolCalls) ? { toolCalls: r.toolCalls } : {}), durationMs: Date.now() - startedAt };
       if (r.usage) log(key, stage, `Σ ${r.toolCalls || 0} tool calls · tokens: ${r.usage.input} new input, ${r.usage.cacheWrite} cache write, ${r.usage.cacheRead} cache read, ${r.usage.output} output`);
-      if (!r.ok) { end(key, stage, { status: 'failed', error: r.error, costUsd: r.costUsd || 0, ...used }); return; }
+      if (!r.ok) { end(key, stage, { status: 'failed', error: r.error, ...used }); return; }
       try {
         const extra = (await onResult(r)) || {};
-        end(key, stage, { status: 'done', costUsd: r.costUsd || 0, ...used, ...extra });
+        end(key, stage, { status: 'done', ...used, ...extra });
       } catch (e) {
         log(key, stage, `✖ ${e.message}`);
-        end(key, stage, { status: 'failed', error: e.message, costUsd: r.costUsd || 0, ...used });
+        end(key, stage, { status: 'failed', error: e.message, ...used });
       }
     });
   }
@@ -208,7 +208,7 @@ function createPipeline({ store, emit = () => {}, claudeBin = 'claude', spawn, e
     const progress = require('../progress.js');
     const mark = (spec, n, status, note, evidence) => progress.run(['--file', progressRel, '--spec', spec, '--scenario', String(n), '--status', status,
       ...(note ? ['--note', note] : []), ...(evidence ? ['--evidence', evidence] : [])], { cwd: root });
-    const totals = { costUsd: 0, costsReported: 0, usage: { input: 0, cacheWrite: 0, cacheRead: 0, output: 0, turns: 0 }, toolCalls: 0, sessions: 0, outputs: new Map() };
+    const totals = { costUsd: 0, sessionsWithUsage: 0, usage: { input: 0, cacheWrite: 0, cacheRead: 0, output: 0, turns: 0 }, toolCalls: 0, sessions: 0, outputs: new Map() };
     const groups = [];
     for (const spec of specFiles) {
       let text = ''; try { text = fs.readFileSync(path.join(root, spec), 'utf8'); } catch { continue; }
@@ -230,7 +230,7 @@ function createPipeline({ store, emit = () => {}, claudeBin = 'claude', spawn, e
       for (const g of groups) {
         if (job.cancelled) { stopped = 'cancelled by the user'; break; }
         const remaining = Number(settings.maxBudgetUsd) - totals.costUsd;
-        if (remaining < 0.05) { stopped = `the run reached its budget of $${settings.maxBudgetUsd} (Setup → budget per step)`; break; }
+        if (remaining < 0.05) { stopped = `the run reached its configured budget`; break; }
         mark(g.spec, g.blocks[0].n, 'running');
         const position = g.blocks.length === 1 ? `${idx + 1} of ${total}` : `${idx + 1}–${idx + g.blocks.length} of ${total}`;
         const phase = g.blocks.some((b) => /ui-check:/i.test(b.text)) ? 'uicheck' : 'run';
@@ -254,7 +254,7 @@ function createPipeline({ store, emit = () => {}, claudeBin = 'claude', spawn, e
         job.child = null;
         totals.sessions += 1;
         totals.costUsd += r.costUsd || 0;
-        if (r.costReported) totals.costsReported += 1;
+        if (r.usage) totals.sessionsWithUsage += 1;
         totals.toolCalls += r.toolCalls || 0;
         for (const k of Object.keys(totals.usage)) totals.usage[k] += (r.usage && r.usage[k]) || 0;
         for (const o of r.outputs || []) { const cur = totals.outputs.get(o.name) || { chars: 0, count: 0 }; totals.outputs.set(o.name, { chars: cur.chars + o.chars, count: cur.count + o.count }); }
@@ -288,16 +288,17 @@ function createPipeline({ store, emit = () => {}, claudeBin = 'claude', spawn, e
       try { await browser.close(root, prep.session); } catch { /* best effort */ }
     }
     // Write the run's artifacts (no Claude needed).
-    const summary = writeRunArtifacts(root, { prep, specFiles, settings, cases, siteWide, total, t0, stopped, hub: { ...hub, costUsd: totals.sessions && totals.sessions === totals.costsReported ? totals.costUsd : null } });
+    const usage = totals.sessions > 0 && totals.sessionsWithUsage === totals.sessions ? totals.usage : null;
+    const summary = writeRunArtifacts(root, { prep, specFiles, settings, cases, siteWide, total, t0, stopped, hub: { ...hub, usage } });
     await makeHtmlReport(root, prep.runDir);
     const u = totals.usage;
-    log(jobKey, 'run', `Σ ${totals.sessions} session(s) · ${totals.toolCalls} tool calls · ${u.turns} turns · tokens: ${u.input} new input, ${u.cacheWrite} cache write, ${u.cacheRead} cache read, ${u.output} output · $${totals.costUsd.toFixed(3)}`);
+    if (usage) log(jobKey, 'run', `Σ ${totals.sessions} session(s) · ${totals.toolCalls} tool calls · ${u.turns} turns · tokens: ${u.input} new input, ${u.cacheWrite} cache write, ${u.cacheRead} cache read, ${u.output} output`);
     const big = [...totals.outputs.entries()].sort((a, b) => b[1].chars - a[1].chars).slice(0, 5);
     if (big.length) log(jobKey, 'run', `Σ largest tool outputs: ${big.map(([n, v]) => `${n} ${(v.chars / 1000).toFixed(1)}k chars ×${v.count}`).join(' · ')}`);
     log(jobKey, 'run', `${stopped ? '⚠' : '✔'} ${prep.runDir}: ${countsLine(summary.summary)}${stopped ? ` — stopped: ${stopped}` : ''}`);
     end(jobKey, 'run', {
       status: cases.some((c) => c.status !== 'notrun') ? 'done' : 'failed', runDir: prep.runDir, summary: summary.summary,
-      costUsd: totals.costUsd, usage: u, toolCalls: totals.toolCalls, sessions: totals.sessions, durationMs: Date.now() - t0, mode: single ? 'single' : 'efficient',
+      usage, toolCalls: totals.toolCalls, sessions: totals.sessions, durationMs: Date.now() - t0, mode: single ? 'single' : 'efficient',
       outputs: Object.fromEntries(big.map(([n, v]) => [n, v])),
       model: store.modelFor('run').model || null, effort: store.modelFor('run').effort || null, ...(stopped ? { error: stopped } : {}),
     });
@@ -460,7 +461,7 @@ function createPipeline({ store, emit = () => {}, claudeBin = 'claude', spawn, e
       jobs.set(key, { stage: 'uat', child, startedAt: Date.now() });
       done.then((r) => {
         jobs.delete(key);
-        if (!r.ok) store.writeArtifact(key, 'uat', { status: 'failed', error: r.error, costUsd: r.costUsd || 0 });
+        if (!r.ok) store.writeArtifact(key, 'uat', { status: 'failed', error: r.error });
         else {
           const out = structuredFrom(r, 'journeys');
           const journeys = Array.isArray(out && out.journeys) ? out.journeys.map((j, i) => ({
@@ -469,7 +470,7 @@ function createPipeline({ store, emit = () => {}, claudeBin = 'claude', spawn, e
             coveredBy: Array.isArray(j.coveredBy) ? j.coveredBy.map(Number).filter((id) => doc.cases.some((c) => c.id === id)) : [],
             steps: normalizeCases({ cases: [j] }).cases[0]?.steps || [],
           })).filter((j) => j.title && j.steps.length) : [];
-          store.writeArtifact(key, 'uat', { status: journeys.length ? 'done' : 'failed', journeys, costUsd: r.costUsd || 0, usage: r.usage || null });
+          store.writeArtifact(key, 'uat', { status: journeys.length ? 'done' : 'failed', journeys, usage: r.usage || null });
         }
         changed(key);
       });
@@ -751,7 +752,13 @@ function createPipeline({ store, emit = () => {}, claudeBin = 'claude', spawn, e
       begin(jobKey, 'run');
       try { fs.rmSync(store.artifactPath(jobKey, 'progress'), { force: true }); } catch { /* ignore */ }
       const rows = live.scenariosFor(root, specFiles).filter((row) => !selected || selected.get(row.spec)?.has(row.n));
-      const hub = { suite, scope: hashOf({ ...runScope(root, specFiles, selected, settings), mode: runMode }), sourceRunId };
+      const scope = runScope(root, specFiles, selected, settings);
+      const workload = scope.specs.map(({ spec, content, cases }) => {
+        const { header, blocks, stateful } = live.scenarioBlocks(content || '');
+        return { spec, header, stateful, steps: blocks.length ? blocks.filter((b) => !cases || cases.includes(b.n)).map((b) => b.text) : content };
+      });
+      const hub = { suite, mode: runMode, scope: hashOf({ ...scope, mode: runMode }),
+        workload: hashOf({ workload, environment: scope.environment, target: settings.targetUrl || scope.portalUrl }), sourceRunId };
       store.writeArtifact(jobKey, 'live', { startedAt: new Date(startedAt).toISOString(), suite, specs: specFiles, rows,
         runDir: prep ? prep.runDir : null, sourceRunId, retryCases });
       let lastMtime = 0;
@@ -771,7 +778,7 @@ function createPipeline({ store, emit = () => {}, claudeBin = 'claude', spawn, e
         if (!runDir) throw new Error('the run finished but no executions/ folder was written');
         const summary = readSummary(root, runDir);
         if (runDir === reported && Date.parse(summary?.run?.startedAt) >= startedAt) {
-          summary.run.hub = { ...hub, costUsd: r.costReported ? r.costUsd : null };
+          summary.run.hub = { ...hub, usage: r.usage || null };
           writeJsonAtomic(path.join(root, runDir, 'run-summary.json'), summary);
         }
         log(jobKey, 'run', `✔ ${runDir}: ${summary ? countsLine(summary.summary) : 'no run-summary.json'}`);
@@ -830,15 +837,15 @@ function createPipeline({ store, emit = () => {}, claudeBin = 'claude', spawn, e
           const note = String(out.brief || '').slice(0, 2000);
           const summary = writeRunArtifacts(root, { prep, specFiles: [], title: `${title} — ${new Date(startedAt).toISOString().slice(0, 10)}`, settings,
             cases: [{ spec: '', n: 1, name: title, status: findings.length ? 'failed' : 'passed', note, durationMs: Date.now() - startedAt, steps: [], screenshots: [], defects: findings }],
-            siteWide: [], total: 1, t0: startedAt, stopped: null });
+            siteWide: [], total: 1, t0: startedAt, stopped: null, hub: { usage: result.usage || null } });
           const md = [`# ${title}`, '', `Target: ${target}`, `Charter: ${String(charter || '').trim() || 'General platform review'}`, '', '## Brief', note,
             '', '## Areas observed', ...(out.areas || []).map((x) => `- ${x}`), '', '## Findings', ...(findings.length ? findings.map((x) => `- ${x.title} (${x.severity})`) : ['- None confirmed']),
             '', '## Suggested next tests', ...(out.nextTests || []).map((x) => `- ${x}`), '', '## Limits', ...(out.limitations || []).map((x) => `- ${x}`), ''].join('\n');
           fs.writeFileSync(path.join(root, prep.runDir, 'exploration.md'), md);
           store.writeArtifact(id, 'exploration', { ...out, findings });
           await makeHtmlReport(root, prep.runDir);
-          end(id, 'run', { status: 'done', runDir: prep.runDir, summary: summary.summary, costUsd: result.costUsd || 0, usage: result.usage || null, toolCalls: result.toolCalls || 0, durationMs: Date.now() - startedAt });
-        } catch (e) { log(id, 'run', `✖ ${e.message}`); end(id, 'run', { status: 'failed', error: e.message, runDir: prep.runDir, costUsd: result && result.costUsd || 0 }); }
+          end(id, 'run', { status: 'done', runDir: prep.runDir, summary: summary.summary, usage: result.usage || null, toolCalls: result.toolCalls || 0, durationMs: Date.now() - startedAt });
+        } catch (e) { log(id, 'run', `✖ ${e.message}`); end(id, 'run', { status: 'failed', error: e.message, runDir: prep.runDir, usage: result?.usage || null }); }
         finally { try { await browser.close(root, prep.session); } catch { /* best effort */ } jobs.delete(id); changed(id); }
       })();
       return { started: kind, key: id, runDir: prep.runDir };
@@ -968,7 +975,7 @@ function runScope(root, specFiles, selected, settings) {
 function comparableRuns(root, runs, suite, settings) {
   if (!suite) return {};
   const history = runs.filter((r) => r.hub?.suite === suite && r.hub.scope && !r.hub.sourceRunId &&
-    r.summary?.total > 0 && r.summary.notRun === 0 && (Number.isFinite(r.durationMs) || Number.isFinite(r.hub.costUsd)))
+    r.summary?.total > 0 && r.summary.notRun === 0 && (Number.isFinite(r.durationMs) || r.hub.usage))
     .sort((a, b) => String(b.startedAt).localeCompare(String(a.startedAt)));
   if (!history.length) return {};
   let selected = null;
@@ -982,7 +989,7 @@ function comparableRuns(root, runs, suite, settings) {
   for (const mode of (selected ? ['single', 'efficient'] : ['single', 'efficient', 'parallel'])) {
     const key = hashOf({ ...scope, mode });
     const last = history.find((r) => r.hub.scope === key);
-    if (last) comparisons[mode] = { id: last.id, durationMs: last.durationMs, costUsd: last.hub.costUsd };
+    if (last) comparisons[mode] = { id: last.id, durationMs: last.durationMs, usage: last.hub.usage };
   }
   return comparisons;
 }
@@ -1013,7 +1020,7 @@ function countsLine(s) {
 function listRuns(root) {
   let names = [];
   try { names = fs.readdirSync(path.join(root, 'executions')); } catch { return []; }
-  return names.filter((n) => n.startsWith('execu_')).map((n) => {
+  const runs = names.filter((n) => n.startsWith('execu_')).map((n) => {
     const dir = `executions/${n}`;
     const s = readSummary(root, dir);
     const has = (f) => fs.existsSync(path.join(root, dir, f));
@@ -1030,7 +1037,15 @@ function listRuns(root) {
       report: has('extent-report.html') ? `${dir}/extent-report.html` : null,
       markdown: has('report.md') ? `${dir}/report.md` : null,
     };
-  }).sort((a, b) => String(b.id).localeCompare(String(a.id)));
+  }).sort((a, b) => String(b.startedAt || '').localeCompare(String(a.startedAt || '')) || b.id.localeCompare(a.id));
+  const previousByWorkload = new Map();
+  for (const run of [...runs].reverse()) {
+    const key = run.hub?.workload;
+    if (!key || !run.hub.usage || !run.summary?.total || run.summary.notRun !== 0) continue;
+    run.previousUsage = previousByWorkload.get(key) || null;
+    previousByWorkload.set(key, { id: run.id, usage: run.hub.usage, mode: run.hub.mode });
+  }
+  return runs;
 }
 
 // Suite folders under test/ with their spec files.
