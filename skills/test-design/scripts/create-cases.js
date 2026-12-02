@@ -396,14 +396,14 @@ async function runJiraSpec(adapter, spec, args, cwd) {
         fields: fieldsFor(c, perCase[i].descriptionAdf), ...relationsFor(),
       }, { execute: false });
       plan.push({
-        step: 'create-artifact', title: c.title,
+        step: 'create-artifact', caseIndex: i, title: c.title,
         describe: `${dCreate.method} ${dCreate.url}${isSubtask ? ` (fields.parent -> ${storyKey} inline — atomic)` : ''}`,
         request: dCreate,
       });
       if (!isSubtask) {
         const dLink = await adapter.addRelation('{new-artifact-key}', linkType, storyKey, { execute: false });
         plan.push({
-          step: 'link-artifact', title: c.title,
+          step: 'link-artifact', caseIndex: i, title: c.title,
           describe: `${dLink.method} ${dLink.url} (${linkType} -> story ${storyKey} — a separate write, planned and ledgered)`,
           request: dLink,
         });
@@ -420,6 +420,7 @@ async function runJiraSpec(adapter, spec, args, cwd) {
     let newKey = null;
     intents.push({
       step: 'create-artifact',
+      caseIndex: i,
       describe: `create ${artifact.name} "${c.title}" (POST /rest/api/3/issue${isSubtask ? ', fields.parent inline' : ''})`,
       run: async () => {
         const r = await adapter.createWorkItem(artifact.name, {
@@ -433,6 +434,7 @@ async function runJiraSpec(adapter, spec, args, cwd) {
     if (!isSubtask) {
       intents.push({
         step: 'link-artifact',
+        caseIndex: i,
         describe: `link "${c.title}" -> story ${storyKey} (${linkType}, POST /rest/api/3/issueLink)`,
         run: async () => {
           await adapter.addRelation(newKey, linkType, storyKey, { execute: true });
@@ -441,7 +443,9 @@ async function runJiraSpec(adapter, spec, args, cwd) {
       });
     }
   }
-  const ledger = await new WritePlan(intents).execute();
+  const ledger = (await new WritePlan(intents).execute()).map((entry, i) => ({
+    ...entry, caseIndex: intents[i].caseIndex, title: spec.cases[intents[i].caseIndex].title,
+  }));
   const allDone = ledger.every((l) => l.status === 'done');
   return {
     code: allDone ? 0 : 1,
