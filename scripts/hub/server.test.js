@@ -276,8 +276,18 @@ function req(base, method, p, { body, token, host } = {}) {
     const s = await story();
     assert.strictEqual(s.uat.journeys.length, 1);
     assert.strictEqual(s.cases.cases.length, 2, 'review does not change the draft by itself');
-    assert.strictEqual((await req(base, 'POST', `${K}/uat/add`, { token: T, body: { id: 1 } })).status, 200);
-    assert.strictEqual((await story()).cases.cases.length, 3);
+    const before = await req(base, 'POST', `${K}/validate`, { token: T, body: { selected: [1], artifactType: 'Task', linkType: 'Relates' } });
+    assert.strictEqual(before.json.ok, true);
+    const added = await req(base, 'POST', `${K}/uat/add`, { token: T, body: { id: 1 } });
+    assert.strictEqual(added.status, 200);
+    const updated = await story();
+    assert.strictEqual(updated.cases.cases.length, 3);
+    assert.strictEqual(updated.uat.journeys[0].addedCaseId, added.json.id);
+    assert.deepStrictEqual(updated.uat.journeys[0].coveredBy, [added.json.id]);
+    assert.strictEqual(updated.stages.cases.count, 3);
+    assert.strictEqual(updated.plan, null, 'a plan for the old case list is removed');
+    assert.strictEqual(updated.selection, null, 'the old pick is removed');
+    assert.strictEqual((await req(base, 'GET', P('/overview'), { token: T })).json.stories[0].cases, 3);
   });
 
   await test('dry run accepts Unassigned and verifies a selected project assignee', async () => {
@@ -296,6 +306,7 @@ function req(base, method, p, { body, token, host } = {}) {
     const v = await req(base, 'POST', `${K}/validate`, { token: T, body: { selected: [1, 2], artifactType: 'Task', linkType: 'Relates' } });
     assert.strictEqual(v.status, 200, v.text);
     assert.strictEqual(v.json.ok, true, JSON.stringify(v.json.out));
+    assert.deepStrictEqual(v.json.out.plan.map((w) => w.caseIndex), [0, 0, 1, 1]);
     assert.ok(!jira.calls.some((c) => c.method === 'POST' && /\/rest\/api\/3\/issue$/.test(c.url)), 'the dry run wrote nothing');
     assert.strictEqual((await req(base, 'POST', `${K}/create`, { token: T, body: { planHash: v.json.hash } })).status, 400, 'no approve flag');
     assert.strictEqual((await req(base, 'POST', `${K}/create`, { token: T, body: { approve: true, planHash: 'stale' } })).status, 409);
@@ -315,6 +326,7 @@ function req(base, method, p, { body, token, host } = {}) {
     const c = await req(base, 'POST', `${K}/create`, { token: T, body: { approve: true, planHash: v.json.hash } });
     assert.strictEqual(c.status, 200, c.text);
     assert.strictEqual(c.json.ok, true, JSON.stringify(c.json));
+    assert.deepStrictEqual(c.json.ledger.map((w) => w.caseIndex), [0, 0, 1, 1]);
     assert.strictEqual((await story()).stages.create.created, 2);
     const sp = await req(base, 'POST', `${K}/spec`, { token: T, body: { target: 'https://shop.example.com/p/1' } });
     assert.strictEqual(sp.status, 200, sp.text);

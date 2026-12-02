@@ -471,7 +471,7 @@ function createPipeline({ store, emit = () => {}, claudeBin = 'claude', spawn, e
 
     addUatCase(key, id) {
       const st = requireDone(key, 'cases');
-      if (st.stages.create.status === 'done') throw httpError(409, 'UAT cases must be added before Jira creation; existing Jira cases are already filed');
+      if (st.stages.create.status === 'done' || st.stages.create.created > 0) throw httpError(409, 'UAT cases must be added before Jira creation; existing Jira cases are already filed');
       const uat = store.readArtifact(key, 'uat');
       const journey = uat && uat.status === 'done' && uat.journeys.find((j) => j.id === Number(id));
       if (!journey) throw httpError(404, 'UAT journey not found');
@@ -483,7 +483,12 @@ function createPipeline({ store, emit = () => {}, claudeBin = 'claude', spawn, e
       doc.quality = coverageReport(store.readArtifact(key, 'design-brief'), doc.cases);
       doc.uncovered = [...new Set([...(doc.modelUncovered || []), ...doc.quality.uncovered])];
       store.writeArtifact(key, 'cases', doc);
+      journey.coveredBy = [...new Set([...(journey.coveredBy || []), nextId])];
+      journey.addedCaseId = nextId;
+      store.writeArtifact(key, 'uat', uat);
       store.resetFrom(key, 'select');
+      for (const name of ['selection', 'plan', 'create-spec']) fs.rmSync(store.artifactPath(key, name), { force: true });
+      store.setStage(key, 'cases', { count: doc.cases.length });
       store.setStage(key, 'select', { status: 'waiting' });
       changed(key);
       return c;

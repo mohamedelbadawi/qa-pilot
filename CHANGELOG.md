@@ -2,6 +2,12 @@
 
 All notable changes to AgenTeX are documented here.
 
+## [0.36.3] — 2026-12-02
+### Fixed
+- Hub: refreshes status when the event stream reconnects, polls while it is unavailable, and shows stage status while forms retain focus.
+- Adding a UAT journey now marks it as a test case, updates the story count and selection, and clears the outdated Jira approval plan.
+- Jira approval and results now show one row per test case, with create and link writes grouped under it; partial link failures remain visible.
+
 ## [0.36.2] — 2026-12-02
 ### Changed
 - Hub: "Create on Jira" now shows project work item types, Jira link types, and project-assignable users as dropdowns before the first dry run. Assignee defaults to Unassigned when no configured user matches; the dry run verifies a selected user is still assignable and allows an explicit Unassigned plan.
