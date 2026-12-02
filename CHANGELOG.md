@@ -2,6 +2,10 @@
 
 All notable changes to AgenTeX are documented here.
 
+## [0.37.1] — 2026-12-02
+### Changed
+- The retest button names the number of cases it will run and flags stateful chains. Collapsed bug drafts show severity and use neutral ownership badges.
+
 ## [0.37.0] — 2026-12-02
 ### Changed
 - Hub setup now follows the selected task. Test data supports typed fields, secret references and bulk JSON. Case selection can be reviewed by acceptance criterion, including missing coverage and added UAT journeys.
