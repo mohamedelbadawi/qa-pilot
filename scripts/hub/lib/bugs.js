@@ -124,8 +124,8 @@ function createBugs({ store, emit = () => {}, claudeBin, spawn, env, fetch, find
     const specRows = live.scenariosFor(root, [...new Set(tcs.map((t) => t.spec).filter(Boolean))]);
     return tcs.map((t, i) => {
       const lead = /^\s*(\d+)[.)]/.exec(t.name || '');
-      const m = live.matchScenario(specRows, t.name, t.spec || undefined);
-      return { id: `${t.spec || 'run'}#${i + 1}`, spec: t.spec || '', n: lead ? Number(lead[1]) : i + 1, name: t.name, jira: m ? m.jira : null };
+      const m = live.recordedScenario(specRows, t);
+      return { id: `${t.spec || 'run'}#${i + 1}`, spec: t.spec || '', n: lead ? Number(lead[1]) : i + 1, name: t.name, jira: m ? m.jira : null, result: t };
     });
   }
   // [{defectKey, key, url}] for bugs already filed from this run's drafts.
@@ -145,7 +145,7 @@ function createBugs({ store, emit = () => {}, claudeBin, spawn, env, fetch, find
       return {
         runId, summary,
         defects: (summary.defects || []).map((d, i) => ({ ...d, key: String(d.id != null ? d.id : i + 1), evidence: evidenceFor(runDir, d), testCaseKey: live.testCaseKeyFor(root, summary, d) })),
-        scenarios: live.buildLive({ L: { rows: runRows(summary) }, summary, filed: filedByDefect(runId), finished: true, runDir: `executions/${runId}`, shots: live.screenshotsIn(root, `executions/${runId}`) }),
+        scenarios: live.buildLive({ L: { rows: runRows(summary), startedAt: summary.run?.startedAt }, summary, filed: filedByDefect(runId), finished: true, runDir: `executions/${runId}`, shots: live.screenshotsIn(root, `executions/${runId}`) }),
         parentGuess: guessParent(runId, summary),
         defaults: { assignedTo: (cfg.jira && cfg.jira.assignee) || '', linkType: (cfg.jira && cfg.jira.bugLinkType) || '', developers: (cfg.jira && cfg.jira.developers) || {} },
         ...st,
