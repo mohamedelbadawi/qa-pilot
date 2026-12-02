@@ -1306,10 +1306,13 @@ function renderRun() {
   const v = RUN; const s = v.summary || {};
   const cases = s.testCases || [];
   const retry = v.retry || { failed: 0, cases: [], unresolved: [] };
+  const retryLabel = retry.unresolved.length ? 'Retest unavailable'
+    : retry.cases.some((row) => row.stateful) ? `Retest ${plural(retry.cases.length, 'case')} including stateful chains`
+    : `Retest ${plural(retry.cases.length, 'failed case')}`;
   const drafts = v.drafts || [];
   const plan = v.plan;
   $app.innerHTML = `<div class="row spread"><div><h1>${esc(s.title || v.runId)}</h1><p class="sub" style="margin:0"><span class="mono">${esc(v.runId)}</span>${s.run && s.run.environment ? ` · ${esc(s.run.environment)}` : ''}</p></div>
-      <div class="row"><a class="btn primary" target="_blank" href="${fileUrl(`executions/${v.runId}/extent-report.html`)}">Report dashboard ↗</a>${retry.failed ? `<button class="btn" id="rerunBtn" ${retry.unresolved.length ? 'disabled' : ''}>Retry failed cases</button>` : ''}<button class="btn" id="adHocBtn">Ad hoc follow-up</button>${pwBtn()}</div></div>
+      <div class="row"><a class="btn primary" target="_blank" href="${fileUrl(`executions/${v.runId}/extent-report.html`)}">Report dashboard ↗</a>${retry.failed ? `<button class="btn" id="rerunBtn" ${retry.unresolved.length ? 'disabled' : ''}>${esc(retryLabel)}</button>` : ''}<button class="btn" id="adHocBtn">Ad hoc follow-up</button>${pwBtn()}</div></div>
     <div class="card" style="margin:16px 0"><div class="row spread"><h2>Test cases</h2>${countsBar(s.summary)}</div>
       ${cases.length ? scenarioTable(v.scenarios, { filing: true }) : '<p class="muted">No scenario data.</p>'}
       ${retry.failed ? `<details class="case" data-run-details="retry"><summary>${retry.unresolved.length ? 'Retry unavailable · failed cases could not be matched' : `Retry scope · ${plural(retry.cases.length, 'case')}${retry.cases.length > retry.failed ? ' including stateful chain cases' : ''}`}</summary><ul>${(retry.unresolved.length ? retry.unresolved : retry.cases).map((r) => `<li>${esc(r.name)} <span class="mono muted">${esc(r.spec || '')}${r.n ? `#${r.n}` : ''}</span>${r.stateful ? ' · stateful chain' : ''}</li>`).join('')}</ul></details>` : ''}
@@ -1337,7 +1340,7 @@ function bugCard(d, v) {
   const priorities = priorityError?.allowedValues || choices?.bugPriorities || [];
   const available = priorities.includes(priority) ? priorities : [priority, ...priorities];
   const assignee = choices?.assignees.find((user) => user.accountId === assigned)?.displayName;
-  return `<details class="case" data-bug-card="${d.n}" ${openBugDrafts.has(d.n) || priorityError ? 'open' : ''}><summary><input type="checkbox" data-inc="${d.n}" ${d.include ? 'checked' : ''} onclick="event.stopPropagation()"><span style="flex:1"><b>${esc(f('title'))}</b></span><span class="pill ${layer === 'frontend' ? 'running' : layer === 'backend' ? 'warn' : ''}">${esc(layer === 'frontend' ? 'Frontend' : layer === 'backend' ? 'Backend' : 'Unknown source')}</span><span class="pill">${esc(assignee || (assigned ? f('assignedTo') || assigned : 'Unassigned'))}</span><span class="pill ${priorityError ? 'failed' : ''}">${esc(priority)}</span></summary>
+  return `<details class="case" data-bug-card="${d.n}" ${openBugDrafts.has(d.n) || priorityError ? 'open' : ''}><summary><input type="checkbox" data-inc="${d.n}" ${d.include ? 'checked' : ''} onclick="event.stopPropagation()"><span style="flex:1"><b>${esc(f('title'))}</b></span><span class="pill">Severity · ${esc(f('severity') || 'Unknown')}</span><span class="pill">${esc(layer === 'frontend' ? 'Frontend' : layer === 'backend' ? 'Backend' : 'Unknown source')}</span><span class="pill">${esc(assignee || (assigned ? f('assignedTo') || assigned : 'Unassigned'))}</span><span class="pill ${priorityError ? 'failed' : ''}">${esc(priority)}</span></summary>
     <div class="body" style="padding-left:12px">${d.recommendation ? `<p class="muted">${esc(d.recommendation.reason)} · ${esc(d.recommendation.confidence)} confidence.</p>` : ''}<form class="formgrid" data-bug="${d.n}">
       <label class="f" style="grid-column:1/-1">Title<input type="text" name="title" value="${esc(f('title'))}"></label>
       <label class="f">Story to link to<span>Jira key</span><input type="text" name="parentStoryId" value="${esc(f('parentStoryId'))}" placeholder="PROJ-123"></label>
