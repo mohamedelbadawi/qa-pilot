@@ -7,42 +7,58 @@
 <title>QA Pilot Hub</title>
 <style>
 :root {
-  --bg: #f6f7f9; --panel: #ffffff; --panel-2: #f1f3f6; --line: #e3e6eb; --text: #16191f; --muted: #626b78;
-  --accent: #2f5bea; --accent-soft: #e8eefe; --ok: #1f8a4c; --ok-soft: #e4f4ea; --warn: #b26a00; --warn-soft: #fdf1dc;
-  --bad: #c62f3a; --bad-soft: #fbe6e8; --wait: #7a4fd6; --wait-soft: #efe8fd; --radius: 10px;
+  --bg: #f5f7fa; --panel: #ffffff; --panel-2: #f3f5f9; --line: #dfe4ec; --text: #172235; --muted: #596678;
+  --accent: #3159d9; --accent-soft: #e9efff; --ok: #197a46; --ok-soft: #e5f4eb; --warn: #9a6100; --warn-soft: #fff3dc;
+  --bad: #bd3440; --bad-soft: #fce9eb; --wait: #6942bc; --wait-soft: #f0eafe; --radius: 12px; --mark-ink: #ffffff;
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, Helvetica, Arial, sans-serif;
 }
 @media (prefers-color-scheme: dark) {
-  :root { --bg: #0f1115; --panel: #171a20; --panel-2: #1e222a; --line: #2a2f39; --text: #e8eaee; --muted: #9aa3b2;
-    --accent: #7c9bff; --accent-soft: #1e2744; --ok: #4cc27f; --ok-soft: #15291e; --warn: #f0b04c; --warn-soft: #2e2413;
-    --bad: #ff6b74; --bad-soft: #321a1d; --wait: #b79bff; --wait-soft: #261e3d; }
+  :root { --bg: #101722; --panel: #192332; --panel-2: #202c3d; --line: #334255; --text: #eef2f8; --muted: #b1bdd0;
+    --accent: #98adff; --accent-soft: #26365d; --ok: #6cd39a; --ok-soft: #1d3c2d; --warn: #f3be63; --warn-soft: #40311b;
+    --bad: #ff8790; --bad-soft: #442329; --wait: #c1a9ff; --wait-soft: #382b55; --mark-ink: #10203b; }
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 html, body { margin: 0; }
 body { min-height: 100vh; }
-body { font: 14px/1.5 var(--sans); background: var(--bg); color: var(--text); display: grid; grid-template-columns: 220px 1fr; align-items: start; }
-a { color: var(--accent); text-decoration: none; } a:hover { text-decoration: underline; }
+body { font: 14px/1.5 var(--sans); background: var(--bg); color: var(--text); display: grid; grid-template-columns: 232px minmax(0, 1fr); align-items: start; }
+::selection { background: var(--accent-soft); color: var(--text); }
+a { color: var(--accent); text-decoration: none; text-underline-offset: 3px; } a:hover { text-decoration: underline; }
 button, input, select, textarea { font: inherit; color: inherit; }
-nav.side { background: var(--panel); border-right: 1px solid var(--line); padding: 18px 12px; display: flex; flex-direction: column; gap: 2px; position: sticky; top: 0; height: 100vh; }
-.brand { display: flex; align-items: center; gap: 10px; padding: 4px 10px 18px; font-weight: 700; font-size: 15px; letter-spacing: .2px; }
-.brand .mark { width: 26px; height: 26px; border-radius: 7px; background: var(--accent); color: #fff; display: grid; place-items: center; font-size: 13px; }
-nav.side a { display: flex; align-items: center; justify-content: space-between; padding: 8px 10px; border-radius: 8px; color: var(--muted); font-weight: 500; }
+nav.side { background: var(--panel); border-right: 1px solid var(--line); padding: 20px 12px 14px; display: flex; flex-direction: column; gap: 2px; position: sticky; top: 0; height: 100vh; z-index: 5; }
+.brand { display: flex; align-items: center; gap: 10px; padding: 2px 10px 18px; font-weight: 750; font-size: 15px; letter-spacing: -.02em; }
+.brand .mark { width: 30px; height: 30px; border-radius: 9px; background: var(--accent); color: var(--mark-ink); display: grid; place-items: center; font-size: 12px; letter-spacing: 0; }
+.navlinks { display: flex; flex-direction: column; gap: 2px; min-height: 0; }
+nav.side a { display: flex; align-items: center; justify-content: space-between; min-height: 38px; padding: 8px 11px; border-radius: 9px; color: var(--muted); font-weight: 550; white-space: nowrap; }
 nav.side a:hover { background: var(--panel-2); text-decoration: none; color: var(--text); }
-nav.side a.on { background: var(--accent-soft); color: var(--accent); }
+nav.side a.on { background: var(--accent-soft); color: var(--accent); font-weight: 700; }
 nav.side .count { font-size: 12px; background: var(--wait-soft); color: var(--wait); border-radius: 999px; padding: 0 8px; font-weight: 600; }
-.projhead { margin: 14px 10px 6px; padding-top: 12px; border-top: 1px solid var(--line); font-weight: 700; }
+.projhead { margin: 16px 10px 8px; padding-top: 14px; border-top: 1px solid var(--line); font-weight: 700; min-width: 0; overflow-wrap: anywhere; }
 nav.side .foot { margin-top: auto; padding: 10px; font-size: 12px; color: var(--muted); }
 .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); margin-right: 6px; vertical-align: middle; }
 .dot.live { background: var(--ok); } .dot.off { background: var(--bad); }
-main { padding: 26px 32px 60px; min-width: 0; }
-h1 { font-size: 22px; margin: 0 0 4px; letter-spacing: -.2px; } h2 { font-size: 15px; margin: 0 0 12px; }
-.sub { color: var(--muted); margin: 0 0 22px; }
+main { padding: 30px clamp(20px, 3vw, 48px) 72px; min-width: 0; width: 100%; max-width: 1520px; margin-inline: auto; }
+h1 { font-size: 26px; line-height: 1.22; margin: 0 0 5px; letter-spacing: -.025em; } h2 { font-size: 15px; line-height: 1.35; margin: 0 0 12px; letter-spacing: -.01em; }
+.sub { color: var(--muted); margin: 0 0 22px; overflow-wrap: anywhere; }
+.page-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 18px; flex-wrap: wrap; margin-bottom: 18px; }
+.page-header .sub { margin: 0; }
+.page-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .grid { display: grid; gap: 14px; }
-.kpis { grid-template-columns: repeat(auto-fit, minmax(128px, 1fr)); margin-bottom: 18px; }
-.card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px 18px; }
-.kpi .v { font-size: 26px; font-weight: 700; letter-spacing: -.5px; } .kpi .l { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .5px; }
+.kpis { grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); margin-bottom: 18px; }
+.overview-kpis { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.overview-kpis .kpi:last-child { grid-column: span 2; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 18px 20px; min-width: 0; }
+.kpi { min-height: 106px; display: flex; flex-direction: column; justify-content: space-between; gap: 10px; }
+.kpi .v { font-size: 29px; line-height: 1; font-weight: 750; letter-spacing: -.03em; font-variant-numeric: tabular-nums; }
+.kpi .l { color: var(--muted); font-size: 12px; font-weight: 600; }
+.kpi.attention { background: var(--wait-soft); border-color: var(--wait-soft); }
+.kpi.attention .v { color: var(--wait); }
+.queue { margin-bottom: 18px; }
+.queue .queue-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 12px 0; border-top: 1px solid var(--line); }
+.queue .queue-row:first-of-type { border-top: 0; padding-top: 2px; }
+.queue .queue-row:last-child { padding-bottom: 0; }
+.queue .queue-row .muted { font-size: 13px; }
 .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 .spread { justify-content: space-between; }
 table { width: 100%; border-collapse: collapse; }
@@ -50,14 +66,18 @@ th { text-align: left; font-size: 12px; color: var(--muted); font-weight: 600; t
 td { padding: 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
 td.mono { white-space: nowrap; }
 tr.click { cursor: pointer; } tr.click:hover td { background: var(--panel-2); }
-.btn { border: 1px solid var(--line); background: var(--panel); padding: 7px 14px; border-radius: 8px; cursor: pointer; font-weight: 600; white-space: nowrap; }
+.story-link, .run-link { color: var(--text); font-weight: 700; }
+.story-link:hover, .run-link:hover { color: var(--accent); }
+.btn { display: inline-flex; align-items: center; justify-content: center; min-height: 36px; border: 1px solid var(--line); background: var(--panel); padding: 7px 14px; border-radius: 9px; cursor: pointer; font-weight: 650; white-space: nowrap; text-decoration: none; }
 .btn:hover { background: var(--panel-2); } .btn:disabled { opacity: .5; cursor: not-allowed; }
-.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; } .btn.primary:hover { filter: brightness(1.07); }
+.btn.primary { background: #3159d9; border-color: #3159d9; color: #fff; } .btn.primary:hover { background: #2348c2; text-decoration: none; }
 .btn.danger { background: var(--bad); border-color: var(--bad); color: #fff; }
-.btn.small { padding: 4px 10px; font-size: 13px; }
-input[type=text], input[type=url], input[type=number], select, textarea { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; min-width: 0; }
+.btn.small { min-height: 32px; padding: 4px 10px; font-size: 13px; }
+input:not([type=checkbox]):not([type=radio]):not([type=submit]), select, textarea { background: var(--panel); border: 1px solid var(--line); border-radius: 9px; padding: 8px 10px; min-width: 0; min-height: 38px; caret-color: var(--accent); }
+input[type=checkbox], input[type=radio] { accent-color: var(--accent); }
 textarea { width: 100%; min-height: 60px; resize: vertical; }
-input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent-soft); border-color: var(--accent); }
+:is(a, button, input, select, textarea, summary):focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+input:focus, select:focus, textarea:focus { border-color: var(--accent); }
 .pill { display: inline-block; font-size: 12px; font-weight: 600; padding: 1px 9px; border-radius: 999px; background: var(--panel-2); color: var(--muted); white-space: nowrap; }
 .pill.done, .pill.passed, .pill.Low { background: var(--ok-soft); color: var(--ok); }
 .pill.running, .pill.Medium { background: var(--accent-soft); color: var(--accent); }
@@ -83,6 +103,22 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent-soft
 .pill.blocked, .pill.flaky, .pill.warning { background: var(--warn-soft); color: var(--warn); }
 .chip { font: 12px var(--mono); background: var(--panel-2); border-radius: 6px; padding: 0 6px; margin-right: 4px; }
 .muted { color: var(--muted); } .mono { font-family: var(--mono); font-size: 12.5px; }
+.table-scroll { overflow-x: auto; max-width: 100%; }
+.suite-row { display: grid; grid-template-columns: minmax(0, .8fr) minmax(0, 1.4fr) auto; align-items: center; gap: 16px; padding: 14px 0; border-top: 1px solid var(--line); }
+.suite-row:first-child { padding-top: 2px; border-top: 0; }
+.suite-row:last-child { padding-bottom: 0; }
+.suite-specs { display: flex; flex-wrap: wrap; gap: 6px 12px; min-width: 0; overflow-wrap: anywhere; }
+.suite-controls { display: flex; align-items: center; justify-content: flex-end; gap: 8px; min-width: 0; }
+.suite-controls select { max-width: 230px; }
+.suite-picks { max-height: 300px; overflow-y: auto; }
+.suite-case { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: 9px; padding: 9px 2px; border-top: 1px solid var(--line); cursor: pointer; }
+.suite-case:first-child { border-top: 0; }
+.suite-case input { margin-top: 3px; }
+.suite-case span { min-width: 0; overflow-wrap: anywhere; }
+.suite-case .mono { display: block; margin-top: 2px; }
+.project-card { display: block; color: var(--text); cursor: pointer; transition: border-color .18s ease, transform .18s ease; }
+.project-card:hover { border-color: var(--accent); text-decoration: none; transform: translateY(-2px); }
+.project-card h2 { color: var(--text); }
 .empty { color: var(--muted); text-align: center; padding: 28px; }
 .pipe { display: flex; gap: 4px; }
 .pipe i { width: 18px; height: 6px; border-radius: 3px; background: var(--line); display: block; }
@@ -123,20 +159,79 @@ label.f > span { order: 3; color: var(--muted); font-weight: 500; font-size: 12p
 .check { display: flex; gap: 10px; padding: 9px 0; border-bottom: 1px solid var(--line); }
 .check:last-child { border-bottom: 0; } .check .i { width: 22px; text-align: center; }
 .split { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; } @media (max-width: 1000px) { .split { grid-template-columns: 1fr; } }
+@media (max-width: 1040px) and (min-width: 761px) {
+  .overview-kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .overview-kpis .kpi:last-child { grid-column: span 1; }
+  .suite-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); }
+  .suite-controls { grid-column: 1 / -1; justify-content: flex-start; }
+}
+@media (max-width: 760px) {
+  body { display: block; }
+  nav.side { position: sticky; height: auto; padding: 10px 16px 8px; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 10px; border-right: 0; border-bottom: 1px solid var(--line); }
+  .brand { grid-column: 1; margin: 0; padding: 0; }
+  nav.side > a[data-nav=projects] { grid-column: 2; justify-self: end; }
+  .projhead { grid-column: 1; margin: 0; padding: 7px 0 3px; border: 0; font-size: 12px; }
+  .projhead .muted { display: none; }
+  nav.side .foot { grid-column: 2; grid-row: 2; margin: 0; padding: 0 4px; align-self: center; text-align: right; }
+  #claudeLine, #verLine { display: none; }
+  .navlinks { grid-column: 1 / -1; display: flex; flex-direction: row; overflow-x: auto; overscroll-behavior-inline: contain; gap: 3px; padding: 3px 0 2px; }
+  nav.side .navlinks a { flex: none; min-height: 36px; padding: 7px 10px; }
+  main { padding: 22px 16px 56px; }
+  .project-path { display: none; }
+  .overview-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .overview-kpis .kpi:last-child { grid-column: span 2; }
+  .stepper { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .stage-body { grid-template-columns: 1fr; }
+  .card { padding: 16px; }
+  .table-scroll.responsive-table { overflow: visible; }
+  .suite-row { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  .suite-controls { justify-content: flex-start; }
+  .suite-controls select { flex: 1; max-width: none; }
+  .suite-controls .btn { flex: none; }
+  .stories-table, .runs-table, .stories-table tbody, .runs-table tbody { display: block; width: 100%; }
+  .stories-table thead, .runs-table thead { display: none; }
+  .stories-table tr, .runs-table tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px 14px; border-top: 1px solid var(--line); padding: 14px 0; }
+  .stories-table tr:first-child, .runs-table tr:first-child { border-top: 0; padding-top: 0; }
+  .stories-table tr:last-child, .runs-table tr:last-child { padding-bottom: 0; }
+  .stories-table td, .runs-table td { display: block; min-width: 0; padding: 0; border: 0; overflow-wrap: anywhere; }
+  .stories-table td::before, .runs-table td::before { content: attr(data-label); display: block; color: var(--muted); font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; margin-bottom: 3px; }
+  .stories-table td:first-child, .runs-table td:first-child { grid-column: 1 / -1; }
+  .stories-table td:first-child::before, .runs-table td:first-child::before { display: none; }
+  .runs-table td:last-child { grid-column: 1 / -1; text-align: left !important; }
+  td.mono { white-space: normal; }
+}
+@media (max-width: 520px) {
+  h1 { font-size: 24px; }
+  .page-header { gap: 12px; }
+  .page-actions { width: 100%; }
+  .page-actions .btn { flex: 1; }
+  .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .kpi { min-height: 96px; }
+  .kpi .v { font-size: 26px; }
+  .btn.small { min-height: 36px; }
+  .queue .queue-row { align-items: flex-start; }
+  .suite-controls { flex-wrap: wrap; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sdot.running, .pipe i.running { animation: none; }
+  .project-card { transition: none; }
+}
 </style>
 </head>
 <body>
-<nav class="side">
+<nav class="side" aria-label="Primary navigation">
   <div class="brand"><div class="mark">QA</div>QA Pilot Hub</div>
   <a href="#/projects" data-nav="projects">All projects</a>
   <div class="projhead" id="projHead" hidden><div class="muted" style="font-size:11px;text-transform:uppercase;letter-spacing:.5px">Project</div><div id="projTitle"></div></div>
-  <a href="#/" data-nav="overview" class="pnav">Overview <span class="count" id="waitCount" hidden></span></a>
-  <a href="#/stories" data-nav="stories" class="pnav">Stories</a>
-  <a href="#/runs" data-nav="runs" class="pnav">Test runs</a>
-  <a href="#/suites" data-nav="suites" class="pnav">Suites</a>
-  <a href="#/data" data-nav="data" class="pnav">Test data</a>
-  <a href="#/setup" data-nav="setup" class="pnav">Setup</a>
-  <a href="#" data-pw class="pnav" title="Playwright's dashboard: watch the live test browsers">Playwright dashboard ↗</a>
+  <div class="navlinks">
+    <a href="#/" data-nav="overview" class="pnav">Overview <span class="count" id="waitCount" hidden></span></a>
+    <a href="#/stories" data-nav="stories" class="pnav">Stories</a>
+    <a href="#/runs" data-nav="runs" class="pnav">Test runs</a>
+    <a href="#/suites" data-nav="suites" class="pnav">Suites</a>
+    <a href="#/data" data-nav="data" class="pnav">Test data</a>
+    <a href="#/setup" data-nav="setup" class="pnav">Setup</a>
+    <a href="#" data-pw class="pnav" title="Playwright's dashboard: watch the live test browsers">Playwright dashboard ↗</a>
+  </div>
   <div class="foot"><span class="dot" id="liveDot"></span><span id="liveTxt">connecting…</span><div id="claudeLine" style="margin-top:6px"></div><div id="verLine" style="margin-top:4px"></div></div>
 </nav>
 <main id="app"><div class="empty">Loading…</div></main>
@@ -171,7 +266,7 @@ async function api(path, { method = 'GET', body } = {}) {
   return data;
 }
 function toast(msg, bad, fix) {
-  const t = document.createElement('div'); t.className = `toast${bad ? ' bad' : ''}`; t.textContent = msg;
+  const t = document.createElement('div'); t.className = `toast${bad ? ' bad' : ''}`; t.setAttribute('role', bad ? 'alert' : 'status'); t.textContent = msg;
   if (fix) { const a = document.createElement('a'); a.href = fix.href; a.textContent = ` ${fix.label} →`; a.style.cssText = 'color:inherit;font-weight:700;text-decoration:underline;display:block;margin-top:4px'; a.onclick = () => t.remove(); t.appendChild(a); }
   document.body.appendChild(t); setTimeout(() => t.remove(), bad ? (fix ? 12000 : 7000) : 3000);
 }
@@ -212,7 +307,11 @@ function route() {
   else if (a === 'story' && b) { if (!view.key || view.key !== decodeURIComponent(b)) { selStage = null; Object.assign(draft, { answers: {}, pick: null, jira: {}, spec: null }); } view = { name: 'story', key: decodeURIComponent(b) }; }
   else view = { name: a || 'overview' };
   const navName = { story: 'stories', run: 'runs' }[view.name] || view.name;
-  document.querySelectorAll('nav.side a').forEach((x) => x.classList.toggle('on', x.dataset.nav === navName));
+  document.querySelectorAll('nav.side a').forEach((x) => {
+    const current = x.dataset.nav === navName;
+    x.classList.toggle('on', current);
+    if (current) x.setAttribute('aria-current', 'page'); else x.removeAttribute('aria-current');
+  });
   document.querySelectorAll('nav.side .pnav').forEach((x) => { x.hidden = view.name === 'projects' || !PID; });
   refresh();
 }
@@ -273,11 +372,11 @@ function nextAction(s) {
 }
 function storiesTable(list) {
   if (!list.length) return view.name === 'stories' ? '<div class="empty">No stories yet — search Jira above to add one.</div>' : '<div class="empty">No stories yet. Add one from <a href="#/stories">Stories</a>.</div>';
-  return `<table><thead><tr><th>Story</th><th>Progress</th><th>Status</th><th>Gaps</th><th>Cases</th><th>On Jira</th><th>Last run</th><th>Spend</th></tr></thead><tbody>${list.map((s) => `
+  return `<div class="table-scroll responsive-table"><table class="stories-table"><thead><tr><th>Story</th><th>Progress</th><th>Status</th><th>Gaps</th><th>Cases</th><th>On Jira</th><th>Last run</th><th>Spend</th></tr></thead><tbody>${list.map((s) => `
     <tr class="click" onclick="location.hash='#/story/${encodeURIComponent(s.key)}'">
-      <td><b class="mono">${esc(s.key)}</b><div>${esc(s.title || (s.suiteOnly ? `Suite ${s.suiteOnly}` : ''))}</div>${s.epic ? `<div class="muted" style="font-size:12px">Epic ${esc(s.epic.id)} · ${esc(s.epic.title || '')}</div>` : ''}</td>
-      <td>${pipe(s.stages)}</td><td>${nextAction(s)}</td><td>${s.gaps || '—'}</td><td>${s.cases || '—'}</td><td>${s.created || '—'}</td>
-      <td>${s.lastRun ? countsBar(s.lastRun) : '<span class="muted">—</span>'}</td><td class="mono">${money(s.cost)}</td></tr>`).join('')}</tbody></table>`;
+      <td data-label="Story"><a class="story-link mono" href="#/story/${encodeURIComponent(s.key)}">${esc(s.key)}</a><div>${esc(s.title || (s.suiteOnly ? `Suite ${s.suiteOnly}` : ''))}</div>${s.epic ? `<div class="muted" style="font-size:12px">Epic ${esc(s.epic.id)} · ${esc(s.epic.title || '')}</div>` : ''}</td>
+      <td data-label="Progress">${pipe(s.stages)}</td><td data-label="Status">${nextAction(s)}</td><td data-label="Gaps">${s.gaps || '—'}</td><td data-label="Cases">${s.cases || '—'}</td><td data-label="On Jira">${s.created || '—'}</td>
+      <td data-label="Last run">${s.lastRun ? countsBar(s.lastRun) : '<span class="muted">—</span>'}</td><td class="mono" data-label="Spend">${money(s.cost)}</td></tr>`).join('')}</tbody></table></div>`;
 }
 
 // ── Overview ───────────────────────────────────────────────────────────────
@@ -289,22 +388,22 @@ function renderOverview() {
   const spend = OV.stories.reduce((a, s) => a + s.cost, 0);
   const setupBad = !OV.setup.initialized || !OV.setup.jira.configured || !OV.setup.jira.token || !OV.setup.playwright;
   $app.innerHTML = `
-    ${oldBanner()}<h1>Overview</h1><p class="sub">${esc(OV.setup.projectName)} · <span class="mono">${esc(OV.setup.projectRoot)}</span></p>
+    ${oldBanner()}<div class="page-header"><div><h1>Overview</h1><p class="sub">${esc(OV.setup.projectName)}<span class="project-path"> · <span class="mono">${esc(OV.setup.projectRoot)}</span></span></p></div><div class="page-actions"><a class="btn primary" href="#/stories">Add a story</a><a class="btn" href="#/suites">Run a suite</a></div></div>
     ${setupBad ? `<div class="banner warn">Setup is incomplete — <a href="#/setup">finish setup</a> before running stories.</div>` : ''}
-    <div class="grid kpis">
+    ${waiting.length ? `<section class="card queue" aria-labelledby="queueTitle"><div class="row spread"><h2 id="queueTitle">Waiting for you</h2><span class="pill waiting">${waiting.length} to review</span></div>${waiting.map((s) => {
+      const stg = OV.stages.find((x) => s.stages[x] === 'waiting');
+      const what = { answers: 'Answer the gap questions', select: 'Pick test cases and validate', create: 'Approve the Jira write plan' }[stg] || OV.labels[stg];
+      return `<div class="queue-row"><div><a class="story-link mono" href="#/story/${encodeURIComponent(s.key)}">${esc(s.key)}</a> ${esc(s.title || '')}<div class="muted">${esc(what)}</div></div><a class="btn small" href="#/story/${encodeURIComponent(s.key)}">Continue</a></div>`;
+    }).join('')}</section>` : ''}
+    <div class="grid kpis overview-kpis">
       <div class="card kpi"><div class="v">${st.length}</div><div class="l">Stories tracked</div></div>
-      <div class="card kpi"><div class="v" style="color:var(--wait)">${waiting.length}</div><div class="l">Waiting for you</div></div>
+      <div class="card kpi ${waiting.length ? 'attention' : ''}"><div class="v">${waiting.length}</div><div class="l">Waiting for you</div></div>
       <div class="card kpi"><div class="v">${st.reduce((a, s) => a + s.created, 0)}</div><div class="l">Cases on Jira</div></div>
       <div class="card kpi"><div class="v">${OV.runs.length}</div><div class="l">Test runs</div></div>
       <div class="card kpi"><div class="v">${pf.t ? Math.round((pf.p / pf.t) * 100) + '%' : '—'}</div><div class="l">Pass rate · last 10</div></div>
       <div class="card kpi"><div class="v">${pf.d}</div><div class="l">Defects · last 10</div></div>
       <div class="card kpi"><div class="v">${money(spend)}</div><div class="l">Claude spend</div></div>
     </div>
-    ${waiting.length ? `<div class="card" style="margin-bottom:14px"><h2>Waiting for you</h2>${waiting.map((s) => {
-      const stg = OV.stages.find((x) => s.stages[x] === 'waiting');
-      const what = { answers: 'Answer the gap questions', select: 'Pick test cases and validate', create: 'Approve the Jira write plan' }[stg] || OV.labels[stg];
-      return `<div class="row spread" style="padding:8px 0;border-bottom:1px solid var(--line)"><div><b class="mono">${esc(s.key)}</b> ${esc(s.title || '')}<div class="muted">${esc(what)}</div></div><a class="btn primary small" href="#/story/${encodeURIComponent(s.key)}">Open</a></div>`;
-    }).join('')}</div>` : ''}
     <div class="card" style="margin-bottom:14px"><div class="row spread"><h2>Stories</h2><a class="btn small" href="#/stories">+ Add story</a></div>${storiesTable(OV.stories)}</div>
     <div class="card"><div class="row spread"><h2>Recent test runs</h2><a href="#/runs">All runs →</a></div>${runsTable(runs)}</div>`;
 }
@@ -313,7 +412,7 @@ function renderOverview() {
 let searchResults = null;
 function renderStories() {
   $app.innerHTML = `
-    <h1>Stories</h1><p class="sub">Pick a Jira story to take through gap review, test design, Jira and execution.</p>
+    <div class="page-header"><div><h1>Stories</h1><p class="sub">Pick a Jira story to take through gap review, test design, Jira and execution.</p></div></div>
     <div class="card" style="margin-bottom:14px">
       <h2>Add a story</h2>
       <form class="row" id="searchForm"><input type="text" id="q" placeholder="Search your Jira project, or type a key like PROJ-123" style="flex:1;min-width:260px">
@@ -332,8 +431,8 @@ function renderStories() {
 }
 function resultsHtml(list) {
   if (!list.length) return '<p class="muted">No stories found.</p>';
-  return `<table><tbody>${list.map((i) => `<tr><td class="mono"><b>${esc(i.key)}</b></td><td>${esc(i.title)}${i.epic ? `<div class="muted" style="font-size:12px">Epic ${esc(i.epic.id)} ${esc(i.epic.title || '')}</div>` : ''}</td><td><span class="pill">${esc(i.state || '')}</span></td>
-    <td style="text-align:right">${i.tracked ? `<a class="btn small" href="#/story/${encodeURIComponent(i.key)}">Open</a>` : `<button class="btn primary small" onclick="addStory('${esc(i.key)}')">Add & read</button>`}</td></tr>`).join('')}</tbody></table>`;
+  return `<div class="table-scroll"><table><tbody>${list.map((i) => `<tr><td class="mono"><b>${esc(i.key)}</b></td><td>${esc(i.title)}${i.epic ? `<div class="muted" style="font-size:12px">Epic ${esc(i.epic.id)} ${esc(i.epic.title || '')}</div>` : ''}</td><td><span class="pill">${esc(i.state || '')}</span></td>
+    <td style="text-align:right">${i.tracked ? `<a class="btn small" href="#/story/${encodeURIComponent(i.key)}">Open</a>` : `<button class="btn primary small" onclick="addStory('${esc(i.key)}')">Add & read</button>`}</td></tr>`).join('')}</tbody></table></div>`;
 }
 async function addStory(key) {
   const r = await act(() => api('/api/stories', { method: 'POST', body: { key } }), `${key} added — reading it from Jira`);
@@ -642,11 +741,11 @@ function wireStage(stage, s) {
 
 // ── Runs ───────────────────────────────────────────────────────────────────
 function runsTable(runs) {
-  if (!runs.length) return '<div class="empty">No test runs yet.</div>';
-  return `<table><thead><tr><th>Run</th><th>When</th><th>Env</th><th>Result</th><th>Defects</th><th></th></tr></thead><tbody>${runs.map((r) => `
-    <tr class="click" onclick="if(!event.target.closest('a'))location.hash='#/run/${encodeURIComponent(r.id)}'"><td><b>${esc(r.title)}</b><div class="mono muted">${esc(r.id)}</div></td><td>${esc(fmtDate(r.startedAt))}${r.durationMs ? `<div class="muted">${Math.round(r.durationMs / 1000)} s</div>` : ''}</td><td>${esc(r.environment || '—')}</td>
-    <td>${countsBar(r.summary)}</td><td>${r.defects.length ? r.defects.map((d) => `<div><span class="pill ${d.severity === 'Critical' || d.severity === 'High' ? 'failed' : d.severity === 'Medium' ? 'warn' : ''}">${esc(d.severity)}</span> ${esc(d.title)}</div>`).join('') : '<span class="muted">none</span>'}</td>
-    <td style="text-align:right;white-space:nowrap">${r.report ? `<a class="btn small" target="_blank" href="${fileUrl(r.report)}">Dashboard ↗</a>` : ''} <a class="btn small primary" href="#/run/${encodeURIComponent(r.id)}">Open</a></td></tr>`).join('')}</tbody></table>`;
+  if (!runs.length) return '<div class="empty">No test runs yet. <a href="#/stories">Run a story</a> or <a href="#/suites">run a suite</a> to see results here.</div>';
+  return `<div class="table-scroll responsive-table"><table class="runs-table"><thead><tr><th>Run</th><th>When</th><th>Env</th><th>Result</th><th>Defects</th><th></th></tr></thead><tbody>${runs.map((r) => `
+    <tr class="click" onclick="if(!event.target.closest('a'))location.hash='#/run/${encodeURIComponent(r.id)}'"><td data-label="Run"><a class="run-link" href="#/run/${encodeURIComponent(r.id)}">${esc(r.title)}</a><div class="mono muted">${esc(r.id)}</div></td><td data-label="When">${esc(fmtDate(r.startedAt))}${r.durationMs ? `<div class="muted">${Math.round(r.durationMs / 1000)} s</div>` : ''}</td><td data-label="Environment">${esc(r.environment || '—')}</td>
+    <td data-label="Result">${countsBar(r.summary)}</td><td data-label="Defects">${r.defects.length ? r.defects.map((d) => `<div><span class="pill ${d.severity === 'Critical' || d.severity === 'High' ? 'failed' : d.severity === 'Medium' ? 'warn' : ''}">${esc(d.severity)}</span> ${esc(d.title)}</div>`).join('') : '<span class="muted">none</span>'}</td>
+    <td data-label="Actions" style="text-align:right;white-space:nowrap">${r.report ? `<a class="btn small" target="_blank" href="${fileUrl(r.report)}">Dashboard ↗</a>` : ''} <a class="btn small primary" href="#/run/${encodeURIComponent(r.id)}">Open</a></td></tr>`).join('')}</tbody></table></div>`;
 }
 function trendChart(runs) {
   const pts = runs.slice(0, 20).reverse().filter((r) => r.summary).map((r) => {
@@ -673,7 +772,7 @@ function flakyList(runs) {
 function renderRuns() {
   const all = OV.runs;
   const by = all.reduce((a, r) => { const s = r.summary || {}; a.p += s.passed || 0; a.f += s.failed || 0; a.b += s.blocked || 0; a.d += r.defects.length; return a; }, { p: 0, f: 0, b: 0, d: 0 });
-  $app.innerHTML = `<div class="row spread"><h1>Test runs</h1><button class="btn" id="exploreBtn">Explore platform</button></div><p class="sub">Every run in <span class="mono">executions/</span>. Open a run to re-run its failures or file its defects on Jira.</p>
+  $app.innerHTML = `<div class="page-header"><div><h1>Test runs</h1><p class="sub">Every run in <span class="mono">executions/</span>. Open a run to re-run its failures or file its defects on Jira.</p></div><div class="page-actions"><button class="btn primary" id="exploreBtn">Explore platform</button></div></div>
     <div class="grid kpis"><div class="card kpi"><div class="v">${all.length}</div><div class="l">Runs</div></div><div class="card kpi"><div class="v" style="color:var(--ok)">${by.p}</div><div class="l">Scenarios passed</div></div>
     <div class="card kpi"><div class="v" style="color:var(--bad)">${by.f}</div><div class="l">Failed</div></div><div class="card kpi"><div class="v" style="color:var(--warn)">${by.b}</div><div class="l">Blocked</div></div><div class="card kpi"><div class="v">${by.d}</div><div class="l">Defects</div></div></div>
     <div class="split" style="margin-bottom:14px"><div class="card"><h2>Pass rate · last runs</h2>${trendChart(all)}</div><div class="card"><h2>Unstable scenarios</h2>${flakyList(all)}</div></div>
@@ -691,10 +790,10 @@ function renderSuites() {
   const catalog = OV.caseCatalog || [];
   const saved = OV.savedSuites || { smoke: [], regression: [] };
   const named = ['smoke', 'regression'].map((name) => `<div class="card" style="margin-top:14px"><div class="row spread"><div><h2 style="text-transform:capitalize">${name}</h2><p class="muted">Select scenarios from any spec. The original spec stays in place.</p></div><div class="row"><button class="btn small" data-save-suite="${name}">Save selection</button><button class="btn primary small" data-run-saved="${name}" ${saved[name].length ? '' : 'disabled'}>Run ${name}</button></div></div>
-    ${catalog.length ? `<div style="max-height:300px;overflow:auto">${catalog.map((c) => `<label class="row" style="padding:5px 0"><input type="checkbox" data-suite-case="${name}" value="${esc(c.id)}" ${saved[name].includes(c.id) ? 'checked' : ''}><span>${esc(c.name)} <span class="mono muted">${esc(c.spec)}#${c.n}${c.stateful ? ' · stateful: select the whole spec' : ''}</span></span></label>`).join('')}</div>` : '<p class="muted">Add specs under test/ to build a suite.</p>'}</div>`).join('');
-  $app.innerHTML = `<div class="row spread"><h1>Suites</h1><div class="row">${pwBtn()}<button class="btn" id="pwStop" title="Stop Playwright's dashboard process">Stop</button></div></div><p class="sub">Run any folder under <span class="mono">test/</span> — Claude executes it in the background.</p>
-    <div class="card">${OV.suites.length ? `<table><thead><tr><th>Suite</th><th>Specs</th><th></th></tr></thead><tbody>${OV.suites.map((s) => `<tr><td class="mono"><b>test/${esc(s.name)}</b></td><td>${s.specs.map((f) => `<a target="_blank" href="${fileUrl(`test/${s.name}/${f}`)}">${esc(f)}</a>`).join('<br>')}</td>
-      <td style="text-align:right"><select data-mode="${esc(s.name)}"><option value="efficient" ${OV.settings.runMode === 'efficient' ? 'selected' : ''}>Per test case</option><option value="single" ${!['efficient', 'parallel'].includes(OV.settings.runMode) ? 'selected' : ''}>One session per spec (recommended)</option><option value="parallel" ${OV.settings.runMode === 'parallel' ? 'selected' : ''}>Parallel</option></select> <button class="btn primary small" data-suite="${esc(s.name)}">Run</button></td></tr>`).join('')}</tbody></table>` : '<div class="empty">No suites with specs in test/.</div>'}</div>${named}`;
+    ${catalog.length ? `<div class="suite-picks">${catalog.map((c) => `<label class="suite-case"><input type="checkbox" data-suite-case="${name}" value="${esc(c.id)}" ${saved[name].includes(c.id) ? 'checked' : ''}><span>${esc(c.name)} <span class="mono muted">${esc(c.spec)}#${c.n}${c.stateful ? ' · stateful: select the whole spec' : ''}</span></span></label>`).join('')}</div>` : '<p class="muted">Add specs under test/ to build a suite.</p>'}</div>`).join('');
+  $app.innerHTML = `<div class="page-header"><div><h1>Suites</h1><p class="sub">Run any folder under <span class="mono">test/</span> — Claude executes it in the background.</p></div><div class="page-actions">${pwBtn()}<button class="btn" id="pwStop" title="Stop Playwright's dashboard process">Stop</button></div></div>
+    <div class="card"><div class="row spread"><h2>Spec folders</h2><span class="pill">${OV.suites.length} available</span></div>${OV.suites.length ? `<div class="suite-rows">${OV.suites.map((s) => `<div class="suite-row"><div><b class="mono">test/${esc(s.name)}</b><div class="muted">${plural(s.specs.length, 'spec')}</div></div><div class="suite-specs">${s.specs.map((f) => `<a target="_blank" rel="noreferrer" href="${fileUrl(`test/${s.name}/${f}`)}">${esc(f)}</a>`).join('')}</div>
+      <div class="suite-controls"><select aria-label="Run mode for ${esc(s.name)}" data-mode="${esc(s.name)}"><option value="efficient" ${OV.settings.runMode === 'efficient' ? 'selected' : ''}>Per test case</option><option value="single" ${!['efficient', 'parallel'].includes(OV.settings.runMode) ? 'selected' : ''}>One session per spec</option><option value="parallel" ${OV.settings.runMode === 'parallel' ? 'selected' : ''}>Parallel</option></select><button class="btn primary small" data-suite="${esc(s.name)}">Run suite</button></div></div>`).join('')}</div>` : '<div class="empty">No suites with specs in test/.</div>'}</div>${named}`;
   document.getElementById('pwStop').onclick = () => act(() => api('/api/pw-dashboard/stop', { method: 'POST' }), 'Playwright dashboard stopped');
   document.querySelectorAll('[data-suite]').forEach((b) => { b.onclick = async () => {
     const suite = b.dataset.suite; const mode = document.querySelector(`[data-mode="${CSS.escape(suite)}"]`).value;
@@ -719,8 +818,8 @@ function renderTestData() {
     ...(data.project || []).map((x) => ({ ...x, scope: 'project', storyKey: '' })),
     ...Object.entries(data.stories || {}).flatMap(([storyKey, fixtures]) => (fixtures || []).map((x) => ({ ...x, scope: 'story', storyKey }))),
   ];
-  $app.innerHTML = `<h1>Test data</h1><p class="sub">Reusable, named values for the project or one story. Store credentials as <span class="mono">{"envSecret":"VARIABLE"}</span> references.</p>
-    <div class="card"><h2>${rows.length} fixtures</h2>${rows.length ? `<table><thead><tr><th>Scope</th><th>Name</th><th>Description</th><th></th></tr></thead><tbody>${rows.map((x, i) => `<tr><td>${x.scope === 'story' ? esc(x.storyKey) : 'Project'}</td><td class="mono">${esc(x.name)}</td><td>${esc(x.description)}</td><td><button class="btn small" data-data-edit="${i}">Edit</button> <button class="btn small" data-data-remove="${i}">Remove</button></td></tr>`).join('')}</tbody></table>` : '<p class="muted">No fixtures yet.</p>'}</div>
+  $app.innerHTML = `<div class="page-header"><div><h1>Test data</h1><p class="sub">Reusable, named values for the project or one story. Store credentials as <span class="mono">{"envSecret":"VARIABLE"}</span> references.</p></div></div>
+    <div class="card"><h2>${rows.length} fixtures</h2>${rows.length ? `<div class="table-scroll"><table><thead><tr><th>Scope</th><th>Name</th><th>Description</th><th></th></tr></thead><tbody>${rows.map((x, i) => `<tr><td>${x.scope === 'story' ? esc(x.storyKey) : 'Project'}</td><td class="mono">${esc(x.name)}</td><td>${esc(x.description)}</td><td><button class="btn small" data-data-edit="${i}">Edit</button> <button class="btn small" data-data-remove="${i}">Remove</button></td></tr>`).join('')}</tbody></table></div>` : '<p class="muted">No fixtures yet.</p>'}</div>
     <div class="card" style="margin-top:14px"><h2>Add or update a fixture</h2><form id="dataForm" class="formgrid">
       <label class="f">Scope<select name="scope"><option value="project">Whole project</option><option value="story">One story</option></select></label>
       <label class="f">Story key<span>required for story scope</span><input name="storyKey" placeholder="PROJ-123"></label>
@@ -776,17 +875,17 @@ function renderProjects() {
   const a = (CLAUDE && CLAUDE.auth) || null;
   const gt = PROJECTS.globalTasks || {};
   const L = PROJECTS.launchDir;
-  $app.innerHTML = `${oldBanner()}<h1>Projects</h1><p class="sub">Every QA project on this computer. Open one, or start a new one.</p>
+  $app.innerHTML = `${oldBanner()}<div class="page-header"><div><h1>Projects</h1><p class="sub">Every QA project on this computer. Open one, or start a new one.</p></div></div>
     ${L ? `<div class="banner info" style="margin-bottom:14px"><div class="row spread"><div>You opened the hub from <b class="mono">${esc(L.path)}</b>${L.empty ? ', an empty folder' : ''}. It is not a QA project yet.</div>
       <button class="btn primary" id="useLaunch">Use this folder as a project</button></div></div>` : ''}
     <div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(300px,1fr));margin-bottom:14px">
-      ${list.map((p) => `<div class="card" style="cursor:pointer" onclick="openProject('${esc(p.id)}')">
+      ${list.map((p) => `<a class="card project-card" href="#/p/${encodeURIComponent(p.id)}/" aria-label="Open ${esc(p.name)}">
         <div class="row spread"><h2 style="margin:0">${esc(p.name)}</h2>${p.ready ? '<span class="pill done">Ready</span>' : p.initialized ? '<span class="pill waiting">Finish setup</span>' : '<span class="pill">New</span>'}</div>
         <div class="mono muted" style="font-size:11.5px;margin:4px 0 10px;word-break:break-all">${esc(p.path)}</div>
         <div class="row" style="gap:16px;font-size:13px"><span><b>${p.stories}</b> stories</span><span${p.waiting ? ' style="color:var(--wait)"' : ''}><b>${p.waiting}</b> waiting</span><span><b>${p.runs}</b> runs</span></div>
         ${p.jira ? `<div class="muted" style="font-size:12px;margin-top:6px">Jira ${esc(p.jira)}</div>` : ''}
         ${p.lastRun ? `<div style="margin-top:8px">${countsBar(p.lastRun.summary)}</div>` : ''}
-      </div>`).join('')}
+      </a>`).join('')}
       <div class="card" style="border-style:dashed"><h2>New project</h2>
         <p class="muted" style="margin-top:0">A folder for one app's tests. The hub creates it, sets up git and the starter files.</p>
         <form id="newProj" class="grid" style="gap:8px"><input type="text" id="npPath" value="${esc(PROJECTS.home)}/QA-Projects/my-app" aria-label="New project folder"><span class="muted" style="font-size:12px">Missing folders are created for you.</span>
@@ -918,7 +1017,7 @@ function renderSetup() {
   const S = SETUP; const s = S.status; const q = S.quick; const st = OV.settings; const T = S.tasks || {};
   const step = (n, ok, title, body) => `<div class="card" style="margin-bottom:12px"><div class="row spread"><h2 style="margin:0">${n}. ${title}</h2>${ok ? '<span class="pill done">Done</span>' : '<span class="pill waiting">To do</span>'}</div><div style="margin-top:10px">${body}</div></div>`;
   const tbtn = (name, label, primary) => `<button class="btn ${primary ? 'primary' : ''}" data-task="${name}">${label}</button>`;
-  $app.innerHTML = `<h1>Setup</h1><p class="sub">Everything this project needs, in order. <span class="mono">${esc(s.projectRoot)}</span></p>
+  $app.innerHTML = `<div class="page-header"><div><h1>Setup</h1><p class="sub">Everything this project needs, in order.<span class="project-path"> <span class="mono">${esc(s.projectRoot)}</span></span></p></div></div>
     ${step(1, s.initialized && s.git, 'Create the project files', `<p class="muted" style="margin-top:0">Sets up git and the starter folders: test/, config/, environments/, integration/, executions/ and a keys-only .env.</p>
       <div class="row">${tbtn('init', s.initialized ? 'Run again (never overwrites)' : 'Create project files', !s.initialized)}${s.git ? '' : tbtn('git', 'Only git init')}</div>${taskBox('init', T.init)}`)}
     ${step(2, s.jira.configured && !!s.portalUrl, 'Project settings', `<form id="qs" class="formgrid">
@@ -939,8 +1038,8 @@ function renderSetup() {
       <div class="row" style="grid-column:1/-1"><button class="btn primary" ${s.initialized ? '' : 'disabled'}>Save settings</button><button class="btn" type="button" id="wizBtn" ${s.initialized ? '' : 'disabled'}>Open the full setup wizard ↗</button><span class="muted" style="font-size:12px">The wizard covers test users, more environments and the knowledge base.</span></div></form>
       ${q.hasAzure && q.jira.site ? '<div class="banner warn" style="margin-top:10px">This project also has an Azure DevOps block — a project uses one tracker. Remove the azure block from config/project.json, or use the wizard\'s tracker question.</div>' : ''}`)}
     ${step(3, s.jira.email && s.jira.token, 'Secrets', `<p class="muted" style="margin-top:0">Typed here, saved only to this project's <span class="mono">.env</span>. The hub never shows a saved value — only whether it is set.${s.envGitignored ? '' : ' <b style="color:var(--bad)">.env is not in .gitignore — run step 1 first.</b>'}</p>
-      <table><tbody>${S.secrets.map((x) => `<tr><td><b class="mono">${esc(x.name)}</b><div class="muted" style="font-size:12px">${esc(x.hint)}</div></td><td>${x.set ? '<span class="pill done">set</span>' : '<span class="pill waiting">not set</span>'}</td>
-        <td><form class="row" data-secret="${esc(x.name)}"><input type="password" autocomplete="new-password" placeholder="${x.set ? 'replace value' : 'value'}" style="width:220px"><button class="btn small">Save</button></form></td></tr>`).join('')}</tbody></table>
+      <div class="table-scroll"><table><tbody>${S.secrets.map((x) => `<tr><td><b class="mono">${esc(x.name)}</b><div class="muted" style="font-size:12px">${esc(x.hint)}</div></td><td>${x.set ? '<span class="pill done">set</span>' : '<span class="pill waiting">not set</span>'}</td>
+        <td><form class="row" data-secret="${esc(x.name)}"><input type="password" autocomplete="new-password" placeholder="${x.set ? 'replace value' : 'value'}" style="width:220px" aria-label="New value for ${esc(x.name)}"><button class="btn small">Save</button></form></td></tr>`).join('')}</tbody></table></div>
       <div class="row" style="margin-top:10px"><button class="btn" id="jiraTest" ${s.jira.configured && s.jira.token ? '' : 'disabled'}>Test Jira connection</button><span id="jiraRes">${JIRA_TEST || ''}</span></div>`)}
     ${step(4, s.playwright, 'Browser for tests', `<p class="muted" style="margin-top:0">Installs the test browser driver into this project (about 100 MB, once).</p>${tbtn('browser', s.playwright ? 'Reinstall' : 'Install browser', !s.playwright)}${taskBox('browser', T.browser)}`)}
     <div class="card" style="margin-bottom:12px"><h2>Mobile simulator (optional)</h2><p class="muted">Configure one app and simulator, then check Appium and the platform tools. Claude runs mobile specs through <span class="mono">/execute-mobile-test</span>.</p>
@@ -959,13 +1058,13 @@ function renderSetup() {
       <div><button class="btn">Save</button></div></form>
       <h2 style="margin:18px 0 6px">Model for each step</h2>
       <p class="muted" style="margin:0 0 8px;font-size:12.5px">Stronger models think better and cost more of your quota. The defaults put the strongest model on gap review and design checks, and the cheapest on bug drafts.</p>
-      <form id="modelsForm"><table><thead><tr><th>Step</th><th>Model</th><th>Effort</th></tr></thead><tbody>${Object.entries(OV.phases).map(([k, ph]) => {
+      <form id="modelsForm"><div class="table-scroll"><table><thead><tr><th>Step</th><th>Model</th><th>Effort</th></tr></thead><tbody>${Object.entries(OV.phases).map(([k, ph]) => {
         const cur = (st.models || {})[k] || {};
         const opts = [...new Set([...OV.modelChoices, cur.model].filter(Boolean))];
         return `<tr><td><b>${esc(ph.label)}</b><div class="muted" style="font-size:12px">${esc(ph.hint)}</div>${cur.model !== ph.model || (cur.effort || '') !== (ph.effort || '') ? `<div style="font-size:11.5px;color:var(--warn)">recommended: ${esc(modelName(ph.model))}${ph.effort ? `, ${esc(ph.effort)}` : ''}</div>` : ''}</td>
           <td><select data-phase="${esc(k)}" data-f="model">${opts.map((m) => `<option value="${esc(m)}" ${m === cur.model ? 'selected' : ''}>${esc(modelName(m))}</option>`).join('')}</select></td>
           <td><select data-phase="${esc(k)}" data-f="effort">${OV.efforts.map((e) => `<option value="${esc(e)}" ${e === (cur.effort || '') ? 'selected' : ''}>${esc(e || 'model default')}</option>`).join('')}</select></td></tr>`;
-      }).join('')}</tbody></table>
+      }).join('')}</tbody></table></div>
       <div class="row" style="margin-top:10px"><button class="btn primary">Save models</button><button class="btn" type="button" id="modelsReset">Reset to recommended</button></div></form>`)}
     <div class="card"><div class="row spread"><div><h2 style="margin:0">Keep this project current</h2><p class="muted" style="margin:4px 0 0">After a QA Pilot update, migrate this project's files to the new conventions. Needs a clean git tree.</p></div>${tbtn('migrate', 'Migrate project files')}</div>${taskBox('migrate', T.migrate)}</div>`;
   wireSetup();
