@@ -470,6 +470,7 @@ const isWrite = (c) =>
       { match: '/issue/createmeta/PROJ/issuetypes', json: J_TYPES },
       { match: '/rest/api/3/field', json: J_ALL_FIELDS },
       { match: '/rest/api/3/user/search', json: [{ accountId: 'acc-7', emailAddress: 'qa.engineer@example.com', displayName: 'QA' }] },
+      { match: '/rest/api/3/user/assignable/search', json: [{ accountId: 'acc-7', displayName: 'QA' }] },
       { match: '/rest/api/3/issueLinkType', json: { issueLinkTypes: [{ name: 'Relates' }, { name: 'Blocks' }] } },
       { method: 'POST', match: '/attachments', json: [{ id: '9001', filename: 'evidence.png', content: 'https://example.atlassian.net/rest/api/3/attachment/content/9001' }] },
       { method: 'POST', match: '/rest/api/3/issueLink', status: 201, text: '' },
@@ -477,6 +478,19 @@ const isWrite = (c) =>
     ];
   }
   const isJiraWrite = (c) => c.method !== 'GET' && !(c.method === 'POST' && c.url.includes('/search/jql'));
+
+  await test('jira bug: Unassigned omits the assignee; chosen account must be project-assignable', async () => {
+    const dir = jproj();
+    const unassigned = await run(['--spec', jSpecFile(dir, { assignedTo: '', unassigned: true })], { cwd: dir, fetch: fakeFetch(jRoutes()) });
+    assert.strictEqual(unassigned.code, 0, JSON.stringify(unassigned.out));
+    assert.ok(!('assignee' in unassigned.out.plan[0].request.body.fields));
+    const chosen = await run(['--spec', jSpecFile(dir, { assignedTo: '', assigneeAccountId: 'acc-7' })], { cwd: dir, fetch: fakeFetch(jRoutes()) });
+    assert.strictEqual(chosen.code, 0, JSON.stringify(chosen.out));
+    assert.deepStrictEqual(chosen.out.plan[0].request.body.fields.assignee, { accountId: 'acc-7' });
+    const stale = await run(['--spec', jSpecFile(dir, { assignedTo: '', assigneeAccountId: 'missing' })], { cwd: dir, fetch: fakeFetch(jRoutes()) });
+    assert.strictEqual(stale.code, 2);
+    assert.ok(stale.out.blocked.some((b) => b.reason === 'assignee-not-assignable'));
+  });
 
   await test('jira: an optional testCaseId is read, shown in the plan and linked as a second issue link', async () => {
     const dir = jproj();
