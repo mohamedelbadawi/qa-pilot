@@ -178,7 +178,9 @@ function req(base, method, p, { body, token, host } = {}) {
     assert.strictEqual((await req(base, 'GET', P('/overview'))).status, 403);
     assert.strictEqual((await req(base, 'GET', P('/overview'), { token: 'wrong' })).status, 403);
     assert.strictEqual((await req(base, 'GET', P('/overview'), { token: T, host: 'evil.example:80' })).status, 403);
-    assert.strictEqual((await req(base, 'GET', P('/overview'), { token: T })).status, 200);
+    const overview = await req(base, 'GET', P('/overview'), { token: T });
+    assert.strictEqual(overview.status, 200);
+    assert.deepStrictEqual(overview.json.exploration, { skill: 'exploratory-testing', actionLimit: 12 });
     assert.strictEqual((await req(base, 'GET', `${P('/overview')}?t=${T}`)).status, 403);
     assert.strictEqual((await req(base, 'POST', `${P('/stories')}?t=${T}`, { body: { key: 'PROJ-9' } })).status, 403);
   });

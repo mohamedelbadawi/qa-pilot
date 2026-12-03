@@ -249,6 +249,7 @@ function createHub({ projectRoot = null, port = 7380, token = crypto.randomBytes
         .map((name) => [name, comparableRuns(c.root, runs, name, settings)])) } : {}),
       ...(suite ? { storyComparison: comparableRuns(c.root, runs, suite, settings) } : {}),
       savedSuites: savedSuites.read(c.root), caseCatalog: savedSuites.catalog(c.root),
+      exploration: { skill: 'exploratory-testing', actionLimit: 12 },
       settings, phases: PHASES, modelChoices: MODEL_CHOICES, efforts: EFFORTS,
       setup: setup.setupStatus(c.root, { claude: claudeCheck }), tasks: tasks.all(c.pid),
     };

@@ -920,7 +920,7 @@ function createPipeline({ store, emit = () => {}, claudeBin = 'claude', spawn, e
           const endedAt = Date.now();
           const summary = writeRunArtifacts(root, { prep, specFiles: [], title: `${title} — ${new Date(startedAt).toISOString().slice(0, 10)}`, settings,
             cases: [{ spec: '', n: 1, name: title, status: findings.length ? 'failed' : 'passed', note, durationMs: endedAt - startedAt, steps: [], screenshots: [], defects: findings }],
-            siteWide: [], total: 1, t0: startedAt, stopped: null, hub: { usage: result.usage || null } });
+            siteWide: [], total: 1, t0: startedAt, stopped: null, hub: { usage: result.usage || null, charterKind: kind } });
           const md = [`# ${title}`, '', `Target: ${target}`, `Charter: ${String(charter || '').trim() || 'General platform review'}`,
             `Started: ${new Date(startedAt).toISOString()}`, `Ended: ${new Date(endedAt).toISOString()}`,
             `Duration: ${Math.round((endedAt - startedAt) / 1000)} s`, `Experiments: ${Number.isInteger(out.experiments) ? out.experiments : 'Not recorded'}`,

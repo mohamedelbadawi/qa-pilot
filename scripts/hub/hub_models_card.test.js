@@ -354,6 +354,7 @@ const fakePrepare = (root) => {
     const summary = JSON.parse(fs.readFileSync(path.join(dir, r.runDir, 'run-summary.json'), 'utf8'));
     assert.strictEqual(summary.summary.total, 1);
     assert.strictEqual(summary.summary.passed, 1);
+    assert.strictEqual(summary.run.hub.charterKind, 'exploratory');
   });
 
   await test('exploration keeps unverified observations as risks, not defects', async () => {
