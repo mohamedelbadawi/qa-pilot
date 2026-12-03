@@ -12,9 +12,9 @@ Gap review reads the Jira story, epic, links, and subtasks. After you answer its
 
 Use **Test data** in the sidebar to add project fixtures or story overrides. A fixture has a lowercase handle, a short description, and typed fields. Use **Edit bulk JSON** for nested data or pasting an existing fixture. A story fixture with the same handle takes precedence over the project fixture. Use `{ "envSecret": "NAME" }` for passwords, tokens, and other secrets; the Hub refuses literal password or token fields. A test case that mentions a fixture handle receives only that fixture in its execution prompt.
 
-## Smoke and regression suites
+## Custom collections
 
-The **Suites** page still runs folders under `test/`. It also has named **smoke** and **regression** selections. Select scenarios from existing specs, save, and run. Membership lives in `test/suites.json` as scenario IDs (`test/folder/file.md#N`), so the original specs stay authoritative. Stateful specs must be selected as a whole. Named suites use one-session-per-spec or one-session-per-case mode; parallel mode cannot preserve exact scenario selection.
+The **Suites** page runs folders under `test/` and lets you create, rename, or delete collections with names you choose, such as **Smoke**, **Regression**, or **Checkout critical paths**. Select scenarios from existing specs, save the selection, and run it in grouped or per-case mode. Membership lives in `test/suites.json` as scenario IDs (`test/folder/file.md#N`), so the original specs stay authoritative. Existing smoke and regression selections remain available. Stateful specs must be selected as a whole. Deleting a collection leaves spec files and past runs in place.
 
 ## Reviewing Jira and run results
 
@@ -35,3 +35,17 @@ The optional **Mobile simulator** setup card stores an Android or iOS target in 
 Advanced project settings accept frontend and backend developer emails. Bug drafts use structured defect evidence, then make a conservative layer and owner recommendation. Unclear findings remain `unknown`; the reviewer can change the assignee before the Jira dry run.
 
 Open **Test runs** to see each run’s execution tokens. A run’s total includes new input, cache reads, cache writes and output. Open a run for the breakdown and a link to the previous completed run with the same case content, environment and target. The comparison shows the token difference and percentage, including when execution modes differ. A first run establishes the baseline. Runs without usage telemetry display **Usage unavailable**.
+
+## Smart model routing
+
+Under **Setup → Claude → Model routing**, choose **Smart** (default) or **Fixed**. The model and effort for each role are editable under **Model for each step**. Smart routing uses the spec's explicit step syntax and makes no model call to classify a case.
+
+| Case | Smart routing role |
+|---|---|
+| Up to three explicit API or DB steps, each with an inline expected result | Routine catalog checks (default Haiku, low effort) |
+| Browser actions, mixed prose or a reference-mode visual check | Run test cases (default Sonnet, medium effort) |
+| Exact visual comparison or an unspecified design-check mode | Design checks (default Opus, high effort) |
+
+Grouped runs keep adjacent independent cases together when their model and effort match. A stateful chain stays in one session using the most demanding role it contains. Fixed routing keeps the previous per-spec or per-case phase selection. Parallel runs and exploratory charters retain their existing model selection.
+
+For an explicitly uncertain reference-mode visual warning, the Hub can send the paired baseline and actual screenshots to the design-check model after primary testing finishes. It considers one eligible pair per run, requires a different model or effort and sufficient known remaining budget, and presents the review beside the original verdict. Review usage counts in the run total. In **Test runs → Token usage → Models used**, compare the cases, model, effort and usage of each session. The same suite can use more or fewer tokens depending on session boundaries and model behavior.
