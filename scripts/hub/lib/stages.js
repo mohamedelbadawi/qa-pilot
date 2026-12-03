@@ -17,6 +17,7 @@
 // timing, cost and error in the story's state; logs stream to listeners.
 
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { STAGES, readJson, writeJsonAtomic } = require('./store.js');
@@ -36,6 +37,22 @@ const SCRIPTS = {
   createCases: path.join(PLUGIN_ROOT, 'skills', 'test-design', 'scripts', 'create-cases.js'),
 };
 const SUITE_RE = /^[A-Za-z0-9][A-Za-z0-9 _.-]*$/;
+
+function explorationLanguages(root) {
+  for (const file of [path.join(root, '.qa-skills.yaml'), path.join(os.homedir(), '.qa-skills.yaml')]) {
+    let source;
+    try { source = fs.readFileSync(file, 'utf8'); } catch { continue; }
+    const value = (key) => {
+      const match = new RegExp(`^${key}:\\s*(?:"([^"]+)"|'([^']+)'|([^#\\n]+))`, 'm').exec(source);
+      const raw = (match?.[1] || match?.[2] || match?.[3] || '').trim();
+      return /^[\p{L}][\p{L}\p{N} ._-]{0,40}$/u.test(raw) ? raw : '';
+    };
+    const language = value('language');
+    const reportLanguage = value('report_language') || language;
+    if (language || reportLanguage) return { language, reportLanguage };
+  }
+  return { language: '', reportLanguage: '' };
+}
 
 function httpError(status, message) { const e = new Error(message); e.status = status; return e; }
 
@@ -877,9 +894,10 @@ function createPipeline({ store, emit = () => {}, claudeBin = 'claude', spawn, e
           await browser.reset(root, prep.session, target);
           const pick = store.modelFor('run');
           const { child, done } = runClaude({
-            prompt: prompts.charterPrompt({ kind, charter: String(charter || '').trim() || (kind === 'ad-hoc' ? 'Investigate nearby paths and unresolved findings.' : 'Map the main user journeys and risks.'), focus, target, pluginRoot: PLUGIN_ROOT, ...prep }),
-            jsonSchema: prompts.CHARTER_SCHEMA, tools: prompts.CARD_TOOLS, allowedTools: prompts.CARD_ALLOWED_TOOLS,
-            disallowedTools: [...prompts.RUN_DISALLOWED_TOOLS, ...prompts.cardDisallowed('run')], permissionMode: 'acceptEdits',
+            prompt: prompts.charterPrompt({ kind, charter: String(charter || '').trim() || (kind === 'ad-hoc' ? 'Investigate nearby paths and unresolved findings.' : 'Map the main user journeys and risks.'), focus, target, pluginRoot: PLUGIN_ROOT, ...(kind === 'exploratory' ? explorationLanguages(root) : {}), ...prep }),
+            jsonSchema: kind === 'exploratory' ? prompts.EXPLORATORY_SCHEMA : prompts.CHARTER_SCHEMA,
+            tools: prompts.CARD_TOOLS, allowedTools: prompts.CARD_ALLOWED_TOOLS,
+            disallowedTools: [...prompts.RUN_DISALLOWED_TOOLS, ...prompts.cardDisallowed(kind)], permissionMode: 'acceptEdits',
             lean: true, model: pick.model, effort: pick.effort, maxBudgetUsd: settings.maxBudgetUsd,
           }, { cwd: root, claudeBin, spawn, env, onLine: (line) => log(id, 'run', line) });
           job.child = child;
@@ -887,18 +905,39 @@ function createPipeline({ store, emit = () => {}, claudeBin = 'claude', spawn, e
           if (!result.ok) throw new Error(result.error || 'exploration stopped');
           const out = structuredFrom(result, 'findings');
           if (!out || !Array.isArray(out.findings)) throw new Error('exploration returned no structured findings');
-          const findings = out.findings.filter((f) => f && f.title).map((f) => ({
+          const observedFindings = out.findings.filter((f) => f && f.title).map((f) => ({
             ...f, evidence: (Array.isArray(f.evidence) ? f.evidence : []).filter((p) => typeof p === 'string' && p.startsWith(`${prep.runDir}/`) && !p.includes('..') && fs.existsSync(path.join(root, p))),
           }));
+          const verified = (f) => f.reproduced === true && typeof f.oracle === 'string' && f.oracle.trim() && f.evidence.length;
+          const findings = kind === 'exploratory' ? observedFindings.filter(verified) : observedFindings;
+          const unconfirmed = kind === 'exploratory' ? observedFindings.filter((f) => !verified(f)) : [];
           const note = String(out.brief || '').slice(0, 2000);
+          const notes = Array.isArray(out.notes) ? out.notes.filter((x) => x && ['I', 'R'].includes(x.kind) && typeof x.text === 'string') : [];
+          notes.push(...unconfirmed.map((f) => ({ kind: 'R', text: `Unconfirmed: ${f.title}. Reproduce it, identify the expected-behavior source, and capture evidence before filing a defect.` })));
+          const questions = Array.isArray(out.questions) ? out.questions.filter((x) => typeof x === 'string') : [];
+          const gaps = Array.isArray(out.coverageGaps) ? out.coverageGaps.filter((x) => typeof x === 'string') : [];
+          const createdData = Array.isArray(out.createdData) ? out.createdData.filter((x) => typeof x === 'string') : [];
+          const endedAt = Date.now();
           const summary = writeRunArtifacts(root, { prep, specFiles: [], title: `${title} — ${new Date(startedAt).toISOString().slice(0, 10)}`, settings,
-            cases: [{ spec: '', n: 1, name: title, status: findings.length ? 'failed' : 'passed', note, durationMs: Date.now() - startedAt, steps: [], screenshots: [], defects: findings }],
+            cases: [{ spec: '', n: 1, name: title, status: findings.length ? 'failed' : 'passed', note, durationMs: endedAt - startedAt, steps: [], screenshots: [], defects: findings }],
             siteWide: [], total: 1, t0: startedAt, stopped: null, hub: { usage: result.usage || null } });
-          const md = [`# ${title}`, '', `Target: ${target}`, `Charter: ${String(charter || '').trim() || 'General platform review'}`, '', '## Brief', note,
-            '', '## Areas observed', ...(out.areas || []).map((x) => `- ${x}`), '', '## Findings', ...(findings.length ? findings.map((x) => `- ${x.title} (${x.severity})`) : ['- None confirmed']),
+          const md = [`# ${title}`, '', `Target: ${target}`, `Charter: ${String(charter || '').trim() || 'General platform review'}`,
+            `Started: ${new Date(startedAt).toISOString()}`, `Ended: ${new Date(endedAt).toISOString()}`,
+            `Duration: ${Math.round((endedAt - startedAt) / 1000)} s`, `Experiments: ${Number.isInteger(out.experiments) ? out.experiments : 'Not recorded'}`,
+            '', '## Brief', note, '', '## Areas observed', ...(out.areas || []).map((x) => `- ${x}`),
+            '', '## Information and risks', ...(notes.length ? notes.map((x) => `- (${x.kind}) ${x.text}`) : ['- None recorded']),
+            '', '## Confirmed findings', ...(findings.length ? findings.flatMap((x, i) => [
+              `### ${i + 1}. ${x.title} (${x.severity})`, `Expected: ${x.expected}`, `Oracle: ${x.oracle || 'Not recorded'}`,
+              `Actual: ${x.actual}`, `Reproduced: ${x.reproduced === true ? 'yes' : 'not recorded'}`,
+              'Steps:', ...(x.steps || []).map((step, n) => `${n + 1}. ${step}`),
+              'Evidence:', ...(x.evidence?.length ? x.evidence.map((p) => `- ${p}`) : ['- None recorded']), '',
+            ]) : ['- None confirmed']),
+            '', '## Questions', ...(questions.length ? questions.map((x) => `- ${x}`) : ['- None recorded']),
+            '', '## Coverage gaps', ...(gaps.length ? gaps.map((x) => `- ${x}`) : ['- None recorded']),
+            '', '## Test data created', ...(createdData.length ? createdData.map((x) => `- ${x}`) : ['- None recorded']),
             '', '## Suggested next tests', ...(out.nextTests || []).map((x) => `- ${x}`), '', '## Limits', ...(out.limitations || []).map((x) => `- ${x}`), ''].join('\n');
           fs.writeFileSync(path.join(root, prep.runDir, 'exploration.md'), md);
-          store.writeArtifact(id, 'exploration', { ...out, findings });
+          store.writeArtifact(id, 'exploration', { ...out, notes, findings });
           await makeHtmlReport(root, prep.runDir);
           end(id, 'run', { status: 'done', runDir: prep.runDir, summary: summary.summary, usage: result.usage || null, toolCalls: result.toolCalls || 0, durationMs: Date.now() - startedAt });
         } catch (e) { log(id, 'run', `✖ ${e.message}`); end(id, 'run', { status: 'failed', error: e.message, runDir: prep.runDir, usage: result?.usage || null }); }

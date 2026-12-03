@@ -327,17 +327,54 @@ const fakePrepare = (root) => {
 
   await test('exploratory charter writes a brief and a run summary without reading the full skill', async () => {
     const dir = project(); const store = createStore(dir); const seen = [];
-    const output = { brief: 'The product page has a clear purchase path.', areas: ['Product page'], findings: [], nextTests: ['Try an expired coupon'], limitations: ['No payment was completed'] };
+    fs.writeFileSync(path.join(dir, '.qa-skills.yaml'), 'language: ar\nreport_language: en\n');
+    const output = { brief: 'The product page has a clear purchase path.', areas: ['Product page'], findings: [],
+      notes: [{ kind: 'I', text: 'The purchase link stayed visible after reload.' }, { kind: 'R', text: 'The cart may lose data after an interrupted checkout.' }],
+      questions: ['Should a guest cart persist?'], coverageGaps: ['Payment confirmation was not exercised'], createdData: ['qa-explore-cart-42'], experiments: 4,
+      nextTests: ['Try an expired coupon'], limitations: ['No payment was completed'] };
     const p = createPipeline({ store, spawn: fakeSpawn(seen, output), prepare: fakePrepare, browser: fakeBrowser([]) });
     const r = p.runCharter({ kind: 'exploratory', charter: 'Map the product page' });
     await until(() => store.getStory(r.key).stages.run.status === 'done');
     assert.strictEqual(seen.length, 1);
     assert.match(argOf(seen[0], '-p'), /at most 12 meaningful browser actions/i);
+    assert.match(argOf(seen[0], '-p'), /Exploratory testing skill — Hub web profile/);
+    assert.match(argOf(seen[0], '-p'), /oracle/);
+    assert.match(argOf(seen[0], '-p'), /Write report fields in en; use ar when addressing the user/);
+    const schema = JSON.parse(argOf(seen[0], '--json-schema'));
+    for (const field of ['notes', 'questions', 'coverageGaps', 'createdData', 'experiments']) assert.ok(schema.required.includes(field));
     assert.doesNotMatch(argOf(seen[0], '-p'), /test-execution\/SKILL\.md/);
-    assert.match(fs.readFileSync(path.join(dir, r.runDir, 'exploration.md'), 'utf8'), /Product page/);
+    const report = fs.readFileSync(path.join(dir, r.runDir, 'exploration.md'), 'utf8');
+    assert.match(report, /Product page/);
+    assert.match(report, /\(I\) The purchase link stayed visible/);
+    assert.match(report, /\(R\) The cart may lose data/);
+    assert.match(report, /Should a guest cart persist/);
+    assert.match(report, /Payment confirmation was not exercised/);
+    assert.match(report, /qa-explore-cart-42/);
+    assert.match(report, /Experiments: 4/);
     const summary = JSON.parse(fs.readFileSync(path.join(dir, r.runDir, 'run-summary.json'), 'utf8'));
     assert.strictEqual(summary.summary.total, 1);
     assert.strictEqual(summary.summary.passed, 1);
+  });
+
+  await test('exploration keeps unverified observations as risks, not defects', async () => {
+    const dir = project(); const store = createStore(dir); const seen = [];
+    const evidence = 'executions/execu_x/browser-sessions/run-1-ab/screenshots/confirmed.png';
+    fs.mkdirSync(path.dirname(path.join(dir, evidence)), { recursive: true });
+    fs.writeFileSync(path.join(dir, evidence), 'evidence fixture');
+    const base = { severity: 'High', steps: ['Open checkout'], expected: 'Order completes', actual: 'HTTP 500' };
+    const output = { brief: 'Checkout exploration', areas: ['Checkout'], findings: [
+      { ...base, title: 'Server error', oracle: 'Unambiguous HTTP 500', reproduced: true, evidence: [evidence] },
+      { ...base, title: 'Possible lost cart', oracle: '', reproduced: false, evidence: [] },
+    ], notes: [], questions: [], coverageGaps: [], createdData: [], experiments: 3, nextTests: [], limitations: [] };
+    const p = createPipeline({ store, spawn: fakeSpawn(seen, output), prepare: fakePrepare, browser: fakeBrowser([]) });
+    const r = p.runCharter({ kind: 'exploratory', charter: 'Probe checkout' });
+    await until(() => store.getStory(r.key).stages.run.status === 'done');
+    const summary = JSON.parse(fs.readFileSync(path.join(dir, r.runDir, 'run-summary.json'), 'utf8'));
+    assert.deepStrictEqual(summary.defects.map((x) => x.title), ['Server error']);
+    const report = fs.readFileSync(path.join(dir, r.runDir, 'exploration.md'), 'utf8');
+    assert.match(report, /Unconfirmed: Possible lost cart/);
+    assert.match(report, /Oracle: Unambiguous HTTP 500/);
+    assert.ok(!seen[0].includes('--disallowedTools') || !argOf(seen[0], '--disallowedTools').includes('Read(./executions/**/*.png)'));
   });
 
   await test('ad hoc follow-up focuses on failed cases and omits passed cases', async () => {
@@ -354,6 +391,7 @@ const fakePrepare = (root) => {
     assert.strictEqual(JSON.parse(fs.readFileSync(path.join(dir, r.runDir, 'run-summary.json'), 'utf8')).summary.failed, 1);
     assert.match(argOf(seen[0], '-p'), /uncertain checkout/);
     assert.doesNotMatch(argOf(seen[0], '-p'), /passed path/);
+    assert.doesNotMatch(argOf(seen[0], '-p'), /Exploratory testing skill — Hub web profile/);
     const summary = JSON.parse(fs.readFileSync(path.join(dir, r.runDir, 'run-summary.json'), 'utf8'));
     assert.strictEqual(summary.defects[0].title, 'Checkout fails');
   });

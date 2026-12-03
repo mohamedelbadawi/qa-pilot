@@ -24,7 +24,7 @@ Run results group cases needing attention with their evidence. A targeted retest
 
 ## Ad hoc and exploratory testing
 
-On a finished run, **Ad hoc follow-up** starts a focused browser charter using failed, blocked, warning, or flaky cases as context. It does not feed passed cases back into the prompt. **Explore platform** on the Test runs page starts a broader charter. Both limit the agent to 12 meaningful browser actions, require observed evidence for findings, and write `exploration.md` beside the usual run summary and report. The new run appears in Test runs and its defects can go through the normal Jira approval flow.
+On a finished run, **Ad hoc follow-up** starts a focused browser charter using failed, blocked, warning, or flaky cases as context. It does not feed passed cases back into the prompt. **Explore platform** on the Test runs page starts a broader charter using the compact Hub profile of the [exploratory-testing skill](../skills/exploratory-testing/SKILL.md). The profile guides experiments, reproduction, evidence, (I) information and (R) risk notes, questions, and coverage gaps. Both modes limit the agent to 12 meaningful browser actions and write `exploration.md` beside the usual run summary and report. Unconfirmed exploratory observations stay as risks rather than Jira-ready defects. The Hub action currently tests web targets; the skill routes direct API and mobile exploration to the plugin's existing drivers.
 
 ## Mobile simulator
 
