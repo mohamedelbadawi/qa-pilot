@@ -4,9 +4,29 @@ const fs = require('node:fs');
 const path = require('node:path');
 const live = require('./live.js');
 
-const NAMES = ['smoke', 'regression'];
 const fileFor = (root) => path.join(root, 'test', 'suites.json');
 const fail = (message) => { const e = new Error(message); e.status = 400; return e; };
+const validName = (name) => typeof name === 'string' && name.length <= 60 &&
+  /^[A-Za-z0-9][A-Za-z0-9 _.-]*$/.test(name) && name.trim() === name &&
+  !name.includes('..') && name.toLowerCase() !== 'run';
+
+function assertName(root, name, existing = {}) {
+  if (!validName(name)) throw fail('collection name must be 1–60 letters, numbers, spaces, dots, dashes, or underscores');
+  if (Object.keys(existing).some((key) => key !== name && key.toLowerCase() === name.toLowerCase())) {
+    throw fail('a collection with that name already exists');
+  }
+  if (!Object.hasOwn(existing, name) && fs.existsSync(path.join(root, 'test', name))) {
+    throw fail('collection name conflicts with a spec folder');
+  }
+}
+
+function write(root, value) {
+  fs.mkdirSync(path.dirname(fileFor(root)), { recursive: true });
+  const tmp = `${fileFor(root)}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, `${JSON.stringify(value, null, 2)}\n`);
+  fs.renameSync(tmp, fileFor(root));
+  return value;
+}
 
 function catalog(root) {
   const testRoot = path.join(root, 'test');
@@ -29,12 +49,15 @@ function catalog(root) {
 function read(root) {
   let value = {};
   try { value = JSON.parse(fs.readFileSync(fileFor(root), 'utf8')); } catch { /* no saved suites */ }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) value = {};
   const allowed = new Set(catalog(root).map((r) => r.id));
-  return Object.fromEntries(NAMES.map((name) => [name, [...new Set((Array.isArray(value[name]) ? value[name] : []).filter((id) => allowed.has(id)))] ]));
+  return Object.fromEntries(Object.entries(value).filter(([name]) => validName(name))
+    .map(([name, ids]) => [name, [...new Set((Array.isArray(ids) ? ids : []).filter((id) => allowed.has(id)))]]));
 }
 
 function save(root, name, ids) {
-  if (!NAMES.includes(name)) throw fail('suite must be smoke or regression');
+  const current = read(root);
+  assertName(root, name, current);
   if (!Array.isArray(ids)) throw fail('cases must be a list of scenario IDs');
   const rows = catalog(root);
   const allowed = new Set(rows.map((r) => r.id));
@@ -46,17 +69,29 @@ function save(root, name, ids) {
     const chosen = all.filter((id) => selected.includes(id));
     if (chosen.length && chosen.length !== all.length) throw fail(`stateful spec ${spec} must be selected as a whole`);
   }
-  const next = { ...read(root), [name]: selected };
-  fs.mkdirSync(path.dirname(fileFor(root)), { recursive: true });
-  const tmp = `${fileFor(root)}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, `${JSON.stringify(next, null, 2)}\n`);
-  fs.renameSync(tmp, fileFor(root));
-  return next;
+  return write(root, { ...current, [name]: selected });
+}
+
+function rename(root, oldName, newName) {
+  const current = read(root);
+  if (!Object.hasOwn(current, oldName)) throw fail('collection does not exist');
+  if (oldName === newName) return current;
+  assertName(root, newName, Object.fromEntries(Object.entries(current).filter(([name]) => name !== oldName)));
+  const next = Object.fromEntries(Object.entries(current).map(([name, ids]) => [name === oldName ? newName : name, ids]));
+  return write(root, next);
+}
+
+function remove(root, name) {
+  const current = read(root);
+  if (!Object.hasOwn(current, name)) throw fail('collection does not exist');
+  delete current[name];
+  return write(root, current);
 }
 
 function selection(root, name) {
-  if (!NAMES.includes(name)) throw fail('suite must be smoke or regression');
-  const ids = read(root)[name];
+  const current = read(root);
+  if (!Object.hasOwn(current, name)) throw fail('collection does not exist');
+  const ids = current[name];
   if (!ids.length) throw fail(`${name} has no selected cases`);
   const rows = catalog(root);
   for (const spec of new Set(rows.filter((r) => r.stateful).map((r) => r.spec))) {
@@ -88,4 +123,4 @@ function retryPlan(root, summary) {
   };
 }
 
-module.exports = { NAMES, catalog, read, save, selection, retryPlan };
+module.exports = { catalog, read, save, rename, remove, selection, retryPlan };

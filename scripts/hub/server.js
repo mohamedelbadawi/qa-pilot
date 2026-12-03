@@ -245,7 +245,7 @@ function createHub({ projectRoot = null, port = 7380, token = crypto.randomBytes
       ? story.suiteOnly || (story.stages.spec.suite || '').replace(/\/$/, '') : null;
     return {
       pid: c.pid, stages: STAGES, labels: STAGE_LABELS, stories, runs, suites,
-      ...(includeSuiteComparisons ? { suiteComparisons: Object.fromEntries([...new Set([...suites.map((s) => s.name), ...savedSuites.NAMES])]
+      ...(includeSuiteComparisons ? { suiteComparisons: Object.fromEntries([...new Set([...suites.map((s) => s.name), ...Object.keys(savedSuites.read(c.root))])]
         .map((name) => [name, comparableRuns(c.root, runs, name, settings)])) } : {}),
       ...(suite ? { storyComparison: comparableRuns(c.root, runs, suite, settings) } : {}),
       savedSuites: savedSuites.read(c.root), caseCatalog: savedSuites.catalog(c.root),
@@ -343,7 +343,7 @@ function createHub({ projectRoot = null, port = 7380, token = crypto.randomBytes
   async function api(req, res, url) {
     const m = req.method;
     const seg = url.pathname.split('/').filter(Boolean).map(decodeURIComponent); // ['api', …]
-    const body = m === 'POST' || m === 'PUT' ? await readBody(req) : {};
+    const body = m === 'POST' || m === 'PUT' || m === 'PATCH' ? await readBody(req) : {};
     const ok = (data, status = 200) => sendJson(res, status, data);
 
     // global
@@ -409,7 +409,9 @@ function createHub({ projectRoot = null, port = 7380, token = crypto.randomBytes
     if (R('jira', 'GET') && r[1] === 'search') return ok({ issues: await jiraSearch(c, url.searchParams.get('q')) });
     if (R('jira', 'GET') && r[1] === 'choices') return ok(await jiraChoices(c));
     if (R('explore', 'POST')) return ok(c.pipeline.runCharter({ kind: 'exploratory', charter: body.charter }), 202);
-    if (r[0] === 'suites' && r[1] && m === 'PUT') return ok(savedSuites.save(c.root, r[1], body.cases));
+    if (r[0] === 'suites' && r[1] && m === 'PUT') { const result = savedSuites.save(c.root, r[1], body.cases); emit({ type: 'suites', pid: c.pid }); return ok(result); }
+    if (r[0] === 'suites' && r[1] && m === 'PATCH') { const result = savedSuites.rename(c.root, r[1], body.name); emit({ type: 'suites', pid: c.pid }); return ok(result); }
+    if (r[0] === 'suites' && r[1] && m === 'DELETE') { const result = savedSuites.remove(c.root, r[1]); emit({ type: 'suites', pid: c.pid }); return ok(result); }
     if (R('suites', 'POST') && r[1] === 'run') return ok(c.pipeline.runSuite(String(body.suite || ''), { mode: body.mode }), 202);
 
     if (r[0] === 'runs' && r[1]) {

@@ -42,7 +42,7 @@ const LEAN_SYSTEM = {
 
 function buildArgs(opts) {
   if (!opts || !opts.prompt) throw new Error('buildArgs: prompt is required');
-  const a = ['-p', opts.prompt, '--output-format', 'stream-json', '--verbose', '--no-session-persistence'];
+  const a = ['-p', ...(opts.images?.length ? ['--input-format', 'stream-json'] : [opts.prompt]), '--output-format', 'stream-json', '--verbose', '--no-session-persistence'];
   if (opts.model) a.push('--model', String(opts.model));
   if (opts.effort) a.push('--effort', String(opts.effort));
   // Keep the system prompt identical across sessions so the prompt cache is reused between them.
@@ -108,9 +108,16 @@ function usageOf(final) {
 function runClaude(opts, { cwd, claudeBin = 'claude', spawn = nodeSpawn, env = process.env, onLine = () => {} } = {}) {
   const args = buildArgs(opts);
   const child = spawn(claudeBin, args, {
-    cwd, env: childEnv(env), stdio: ['ignore', 'pipe', 'pipe'],
+    cwd, env: childEnv(env), stdio: [opts.images?.length ? 'pipe' : 'ignore', 'pipe', 'pipe'],
     shell: process.platform === 'win32',
   });
+  if (opts.images?.length) {
+    const content = [{ type: 'text', text: opts.prompt }, ...opts.images.map(data => ({
+      type: 'image', source: { type: 'base64', media_type: 'image/png', data: data.toString('base64') },
+    }))];
+    child.stdin.on('error', () => {}); // An early process exit is reported by done.
+    child.stdin.end(JSON.stringify({ type: 'user', message: { role: 'user', content } }) + '\n');
+  }
   let buf = '';
   let stderr = '';
   let final = null;
@@ -141,10 +148,10 @@ function runClaude(opts, { cwd, claudeBin = 'claude', spawn = nodeSpawn, env = p
       const costReported = Number.isFinite(final.total_cost_usd) && final.total_cost_usd >= 0;
       const costUsd = costReported ? final.total_cost_usd : 0;
       if (final.is_error || final.subtype !== 'success') {
-        resolve({ ok: false, error: clip(final.result || final.subtype || 'error', 600), exitCode, costUsd, result: final.result, usage: usageOf(final), toolCalls, outputs: topOutputs() });
+        resolve({ ok: false, error: clip(final.result || final.subtype || 'error', 600), exitCode, costUsd, costReported, result: final.result, usage: usageOf(final), toolCalls, outputs: topOutputs() });
         return;
       }
-      resolve({ ok: true, result: final.result, structured: final.structured_output, costUsd, exitCode, usage: usageOf(final), toolCalls, outputs: topOutputs() });
+      resolve({ ok: true, result: final.result, structured: final.structured_output, costUsd, costReported, exitCode, usage: usageOf(final), toolCalls, outputs: topOutputs() });
     };
     function handle(line) {
       const t = line.trim();
