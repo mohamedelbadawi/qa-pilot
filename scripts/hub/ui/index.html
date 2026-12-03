@@ -267,7 +267,7 @@ let JIRA_CHOICES = null;     // project-scoped create choices
 let view = { name: 'overview' };
 let selStage = null;         // selected stage tab on the story page
 const draft = { answers: {}, pick: null, caseView: 'cases', jira: {}, spec: null };
-const defaultExploreCharter = 'Map the main user journeys, error states, and platform risks.';
+const defaultExploreCharter = '';
 let exploreDraft = { pid: null, charter: defaultExploreCharter };
 
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -635,8 +635,8 @@ function stagePanel(stage, s) {
     }
     case 'run': {
       const r = s.stages.run;
-      if (s.charterOnly) return `<div class="card"><div class="row spread"><h2>${esc(s.title)}</h2>${s.suiteOnly === 'exploratory' ? '<span class="pill running">Exploratory testing skill</span>' : ''}</div><p class="muted"><b>Charter:</b> ${esc((s.charter && s.charter.charter) || 'Focused platform review')}</p><p>Status: <b>${esc(r.status)}</b>${r.error ? ` · ${esc(r.error)}` : ''}</p>
-        ${r.runDir ? `<div class="row"><a class="btn small" href="${fileUrl(r.runDir + '/exploration.md')}" target="_blank">Exploration brief</a><a class="btn small" href="${fileUrl(r.runDir + '/report.md')}" target="_blank">Test report</a><a class="btn primary small" href="#/run/${encodeURIComponent(r.runDir.split('/').pop())}">Review findings and bugs</a></div>` : ''}</div>`;
+      if (s.charterOnly) return `<div class="card"><div class="row spread"><h2>${esc(s.title)}</h2>${s.suiteOnly === 'exploratory' ? '<span class="pill running">Exploratory testing skill</span>' : ''}</div><p class="muted"><b>${s.charter?.scope === 'discovery' ? 'Mission' : 'Charter'}:</b> ${esc((s.charter && s.charter.charter) || 'Map the platform and sample its main journeys')}</p><p>Status: <b>${esc(r.status)}</b>${r.error ? ` · ${esc(r.error)}` : ''}</p>
+        ${r.status === 'done' && r.runDir ? `<div class="row">${s.charter?.scope === 'discovery' ? `<a class="btn primary small" href="${fileUrl(r.runDir + '/platform-brief.md')}" target="_blank">Platform brief</a>` : ''}<a class="btn small" href="${fileUrl(r.runDir + '/exploration.md')}" target="_blank">Session report</a><a class="btn small" href="${fileUrl(r.runDir + '/report.md')}" target="_blank">Test report</a><a class="btn small" href="#/run/${encodeURIComponent(r.runDir.split('/').pop())}">Review findings and bugs</a></div>` : ''}</div>`;
       const suite = s.suiteOnly || (s.stages.spec.suite || '').replace(/\/$/, '');
       const retrySource = s.live?.sourceRunId;
       const mode = ['efficient', 'parallel'].includes(OV.settings.runMode) ? OV.settings.runMode : 'single';
@@ -1004,7 +1004,7 @@ function wireStage(stage, s) {
 function runsTable(runs) {
   if (!runs.length) return '<div class="empty">No test runs yet. Start an exploration above, <a href="#/stories">run a story</a>, or <a href="#/suites">run a suite</a> to see results here.</div>';
   return `<div class="table-scroll responsive-table"><table class="runs-table"><thead><tr><th>Run</th><th>When</th><th>Env</th><th>Result</th><th>Tokens</th><th>Defects</th><th></th></tr></thead><tbody>${runs.map((r) => `
-    <tr class="click" onclick="if(!event.target.closest('a'))location.hash='#/run/${encodeURIComponent(r.id)}'"><td data-label="Run"><a class="run-link" href="#/run/${encodeURIComponent(r.id)}">${esc(r.title)}</a>${r.hub?.charterKind === 'exploratory' ? ' <span class="pill running">Exploration</span>' : ''}<div class="mono muted">${esc(r.id)}</div></td><td data-label="When">${esc(fmtDate(r.startedAt))}${r.durationMs ? `<div class="muted">${Math.round(r.durationMs / 1000)} s</div>` : ''}</td><td data-label="Environment">${esc(r.environment || '—')}</td>
+    <tr class="click" onclick="if(!event.target.closest('a'))location.hash='#/run/${encodeURIComponent(r.id)}'"><td data-label="Run"><a class="run-link" href="#/run/${encodeURIComponent(r.id)}">${esc(r.title)}</a>${r.hub?.charterKind === 'exploratory' ? ` <span class="pill running">${r.hub?.charterScope === 'discovery' ? 'Discovery' : 'Exploration'}</span>` : ''}<div class="mono muted">${esc(r.id)}</div></td><td data-label="When">${esc(fmtDate(r.startedAt))}${r.durationMs ? `<div class="muted">${Math.round(r.durationMs / 1000)} s</div>` : ''}</td><td data-label="Environment">${esc(r.environment || '—')}</td>
     <td data-label="Result">${countsBar(r.summary)}</td><td data-label="Tokens">${tokenLabel(r.hub?.usage)}${r.previousUsage ? `<div class="muted">${tokenChange(r.hub.usage, r.previousUsage)}</div>` : ''}</td><td data-label="Defects">${r.defects.length ? r.defects.map((d) => `<div><span class="pill ${d.severity === 'Critical' || d.severity === 'High' ? 'failed' : d.severity === 'Medium' ? 'warn' : ''}">${esc(d.severity)}</span> ${esc(d.title)}</div>`).join('') : '<span class="muted">none</span>'}</td>
     <td data-label="Actions" style="text-align:right;white-space:nowrap">${r.report ? `<a class="btn small" target="_blank" href="${fileUrl(r.report)}">Dashboard ↗</a>` : ''} <a class="btn small primary" href="#/run/${encodeURIComponent(r.id)}">Open</a></td></tr>`).join('')}</tbody></table></div>`;
 }
@@ -1036,10 +1036,11 @@ function renderRuns() {
   if (exploreDraft.pid !== PID) exploreDraft = { pid: PID, charter: defaultExploreCharter };
   const editing = document.activeElement?.id === 'exploreCharter';
   const caret = editing ? [document.activeElement.selectionStart, document.activeElement.selectionEnd] : null;
-  const skillReady = OV.exploration?.skill === 'exploratory-testing';
+  const skillReady = OV.exploration?.skill === 'exploratory-testing' && OV.exploration?.discovery === true;
+  const target = OV.settings?.targetUrl || OV.setup?.portalUrl;
   $app.innerHTML = `<div class="page-header"><div><h1>Test runs</h1><p class="sub">Every run in <span class="mono">executions/</span>. Open a run to re-run its failures or file its defects on Jira.</p></div></div>
-    <section class="card explore-panel" aria-labelledby="exploreTitle"><div class="explore-head"><div><h2 id="exploreTitle">Explore platform</h2><p class="muted" style="margin:0">Investigate a journey with a charter, then review what Claude observed.</p></div><span class="pill running">Exploratory testing skill</span></div>
-      ${skillReady ? `<form id="exploreForm" class="explore-form"><label for="exploreCharter">Exploration charter</label><textarea id="exploreCharter" name="charter" maxlength="1000" aria-describedby="exploreHelp exploreError">${esc(exploreDraft.charter)}</textarea><p class="muted explore-help" id="exploreHelp">Name the area and the risk to investigate. The session allows up to ${OV.exploration.actionLimit} meaningful browser actions and records information, risks, questions, coverage gaps, and confirmed defects.</p><p class="banner bad" id="exploreError" role="alert" hidden>Enter a charter before starting the exploration.</p><div class="explore-footer"><button class="btn primary" type="submit">Start exploration</button>${modelNote('run')}</div></form>` : '<div class="banner warn" role="status" style="margin-top:14px">This Hub process started before the exploratory testing skill was added. Restart the Hub to enable it here.</div>'}
+    <section class="card explore-panel" aria-labelledby="exploreTitle"><div class="explore-head"><div><h2 id="exploreTitle">Discover a platform</h2><p class="muted" style="margin:0">New website without documentation? Map visible features, sample main journeys, and check for reproducible bugs. Get a starter platform brief.</p></div><span class="pill running">Exploratory testing skill</span></div>
+      ${skillReady ? `<form id="exploreForm" class="explore-form"><p class="muted explore-help">Target: ${target ? esc(target) : '<a href="#/setup">Set an app URL in Setup</a>'}</p><label for="exploreCharter">Optional focus</label><textarea id="exploreCharter" name="charter" maxlength="1000" placeholder="For a focused run, describe an area or risk, such as checkout errors" aria-describedby="exploreHelp">${esc(exploreDraft.charter)}</textarea><p class="muted explore-help" id="exploreHelp">Leave blank for a broad first pass. A focus investigates one area instead. Up to ${OV.exploration.actionLimit} meaningful browser actions; the brief marks what was not visited.</p><div class="explore-footer"><button class="btn primary" type="submit" ${target ? '' : 'disabled'}>${exploreDraft.charter.trim() ? 'Explore focused area' : 'Discover platform'}</button>${modelNote('run')}</div></form>` : '<div class="banner warn" role="status" style="margin-top:14px">Restart this Hub process to enable platform discovery.</div>'}
     </section>
     <div class="grid kpis"><div class="card kpi"><div class="v">${all.length}</div><div class="l">Runs</div></div><div class="card kpi"><div class="v" style="color:var(--ok)">${by.p}</div><div class="l">Scenarios passed</div></div>
     <div class="card kpi"><div class="v" style="color:var(--bad)">${by.f}</div><div class="l">Failed</div></div><div class="card kpi"><div class="v" style="color:var(--warn)">${by.b}</div><div class="l">Blocked</div></div><div class="card kpi"><div class="v">${by.d}</div><div class="l">Defects</div></div></div>
@@ -1048,18 +1049,17 @@ function renderRuns() {
   const form = document.getElementById('exploreForm');
   if (!form) return;
   const field = document.getElementById('exploreCharter');
-  const error = document.getElementById('exploreError');
-  field.oninput = () => { exploreDraft.charter = field.value; error.hidden = true; };
+  const button = form.querySelector('button[type="submit"]');
+  field.oninput = () => { exploreDraft.charter = field.value; button.textContent = field.value.trim() ? 'Explore focused area' : 'Discover platform'; };
   if (caret) { field.focus(); field.setSelectionRange(...caret); }
   form.onsubmit = async (event) => {
     event.preventDefault();
     const charter = field.value.trim();
-    if (!charter) { error.hidden = false; field.focus(); return; }
-    const button = form.querySelector('button[type="submit"]');
+    const scope = charter ? 'focused' : 'discovery';
     button.disabled = true; button.textContent = 'Starting…';
-    const r = await act(() => api('/api/explore', { method: 'POST', body: { charter } }), 'Exploration started');
+    const r = await act(() => api('/api/explore', { method: 'POST', body: { scope, charter } }), scope === 'discovery' ? 'Platform discovery started' : 'Focused exploration started');
     if (r) location.hash = `#/story/${encodeURIComponent(r.key)}`;
-    else { button.disabled = false; button.textContent = 'Start exploration'; }
+    else { button.disabled = false; button.textContent = scope === 'discovery' ? 'Discover platform' : 'Explore focused area'; }
   };
 }
 
@@ -1392,7 +1392,7 @@ function renderRun() {
   const drafts = v.drafts || [];
   const plan = v.plan;
   $app.innerHTML = `<div class="row spread"><div><h1>${esc(s.title || v.runId)}</h1><p class="sub" style="margin:0"><span class="mono">${esc(v.runId)}</span>${s.run && s.run.environment ? ` · ${esc(s.run.environment)}` : ''}</p></div>
-      <div class="row"><a class="btn primary" target="_blank" href="${fileUrl(`executions/${v.runId}/extent-report.html`)}">Report dashboard ↗</a>${s.run?.hub?.charterKind ? `<a class="btn" target="_blank" href="${fileUrl(`executions/${v.runId}/exploration.md`)}">Exploration brief ↗</a>` : ''}${retry.failed ? `<button class="btn" id="rerunBtn" ${retry.unresolved.length ? 'disabled' : ''}>${esc(retryLabel)}</button>` : ''}<button class="btn" id="adHocBtn">Ad hoc follow-up</button>${pwBtn()}</div></div>
+      <div class="row"><a class="btn primary" target="_blank" href="${fileUrl(`executions/${v.runId}/extent-report.html`)}">Report dashboard ↗</a>${s.run?.hub?.charterScope === 'discovery' ? `<a class="btn" target="_blank" href="${fileUrl(`executions/${v.runId}/platform-brief.md`)}">Platform brief ↗</a>` : ''}${s.run?.hub?.charterKind ? `<a class="btn" target="_blank" href="${fileUrl(`executions/${v.runId}/exploration.md`)}">Session report ↗</a>` : ''}${retry.failed ? `<button class="btn" id="rerunBtn" ${retry.unresolved.length ? 'disabled' : ''}>${esc(retryLabel)}</button>` : ''}<button class="btn" id="adHocBtn">Ad hoc follow-up</button>${pwBtn()}</div></div>
     <div class="card" style="margin:16px 0"><div class="row spread"><h2>Test cases</h2>${countsBar(s.summary)}</div>
       ${cases.length ? scenarioTable(v.scenarios, { filing: true }) : '<p class="muted">No scenario data.</p>'}
       ${retry.failed ? `<details class="case" data-run-details="retry"><summary>${retry.unresolved.length ? 'Retry unavailable · failed cases could not be matched' : `Retry scope · ${plural(retry.cases.length, 'case')}${retry.cases.length > retry.failed ? ' including stateful chain cases' : ''}`}</summary><ul>${(retry.unresolved.length ? retry.unresolved : retry.cases).map((r) => `<li>${esc(r.name)} <span class="mono muted">${esc(r.spec || '')}${r.n ? `#${r.n}` : ''}</span>${r.stateful ? ' · stateful chain' : ''}</li>`).join('')}</ul></details>` : ''}

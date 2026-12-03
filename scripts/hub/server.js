@@ -249,7 +249,7 @@ function createHub({ projectRoot = null, port = 7380, token = crypto.randomBytes
         .map((name) => [name, comparableRuns(c.root, runs, name, settings)])) } : {}),
       ...(suite ? { storyComparison: comparableRuns(c.root, runs, suite, settings) } : {}),
       savedSuites: savedSuites.read(c.root), caseCatalog: savedSuites.catalog(c.root),
-      exploration: { skill: 'exploratory-testing', actionLimit: 12 },
+      exploration: { skill: 'exploratory-testing', actionLimit: 12, discovery: true },
       settings, phases: PHASES, modelChoices: MODEL_CHOICES, efforts: EFFORTS,
       setup: setup.setupStatus(c.root, { claude: claudeCheck }), tasks: tasks.all(c.pid),
     };
@@ -409,7 +409,7 @@ function createHub({ projectRoot = null, port = 7380, token = crypto.randomBytes
     if (R('test-data', 'POST') && r[1] === 'remove') return ok(testData.remove(c.root, body.scope, body.storyKey, body.name));
     if (R('jira', 'GET') && r[1] === 'search') return ok({ issues: await jiraSearch(c, url.searchParams.get('q')) });
     if (R('jira', 'GET') && r[1] === 'choices') return ok(await jiraChoices(c));
-    if (R('explore', 'POST')) return ok(c.pipeline.runCharter({ kind: 'exploratory', charter: body.charter }), 202);
+    if (R('explore', 'POST')) return ok(c.pipeline.runCharter({ kind: 'exploratory', scope: body.scope, charter: body.charter }), 202);
     if (r[0] === 'suites' && r[1] && m === 'PUT') { const result = savedSuites.save(c.root, r[1], body.cases); emit({ type: 'suites', pid: c.pid }); return ok(result); }
     if (r[0] === 'suites' && r[1] && m === 'PATCH') { const result = savedSuites.rename(c.root, r[1], body.name); emit({ type: 'suites', pid: c.pid }); return ok(result); }
     if (r[0] === 'suites' && r[1] && m === 'DELETE') { const result = savedSuites.remove(c.root, r[1]); emit({ type: 'suites', pid: c.pid }); return ok(result); }

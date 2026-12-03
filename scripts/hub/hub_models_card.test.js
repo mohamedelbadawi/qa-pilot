@@ -355,6 +355,32 @@ const fakePrepare = (root) => {
     assert.strictEqual(summary.summary.total, 1);
     assert.strictEqual(summary.summary.passed, 1);
     assert.strictEqual(summary.run.hub.charterKind, 'exploratory');
+    assert.strictEqual(summary.run.hub.charterScope, 'focused');
+    assert.strictEqual(fs.existsSync(path.join(dir, r.runDir, 'platform-brief.md')), false);
+  });
+
+  await test('blank exploration discovers an undocumented platform and writes a starter brief', async () => {
+    const dir = project(); const store = createStore(dir); const seen = [];
+    const output = { brief: 'A product catalog and guest cart are visible.', areas: ['Catalog', 'Cart'], findings: [],
+      notes: [{ kind: 'I', text: 'Guest cart remained visible after navigation.' }], questions: ['Does checkout require an account?'],
+      coverageGaps: ['Checkout was not reached'], createdData: [], experiments: 3, nextTests: ['Test cart persistence after reload'], limitations: ['No account was supplied'],
+      platformBrief: { overview: 'The site presents products and a guest cart.', roles: ['Guest'], mainAreas: [
+        { name: 'Catalog', url: 'https://shop.example.com/products', observedPurpose: 'Browse products' },
+        { name: 'Cart', url: 'https://shop.example.com/cart', observedPurpose: 'Review selected items' },
+      ], journeys: [{ name: 'Browse to cart', stepsObserved: ['Open catalog', 'Select product', 'Open cart'], observedResult: 'Selected item appeared in cart' }], unknowns: ['Account-only features were not visited'] } };
+    const p = createPipeline({ store, spawn: fakeSpawn(seen, output), prepare: fakePrepare, browser: fakeBrowser([]) });
+    const r = p.runCharter({ kind: 'exploratory', charter: '' });
+    await until(() => store.getStory(r.key).stages.run.status === 'done');
+    const prompt = argOf(seen[0], '-p');
+    assert.match(prompt, /first-pass discovery of an undocumented platform/);
+    assert.match(prompt, /12-action limit/);
+    assert.ok(JSON.parse(argOf(seen[0], '--json-schema')).required.includes('platformBrief'));
+    const brief = fs.readFileSync(path.join(dir, r.runDir, 'platform-brief.md'), 'utf8');
+    for (const expected of ['Starter platform brief', 'Guest', 'Catalog', 'Browse to cart', 'Checkout was not reached', 'Account-only features were not visited']) assert.match(brief, new RegExp(expected));
+    const summary = JSON.parse(fs.readFileSync(path.join(dir, r.runDir, 'run-summary.json'), 'utf8'));
+    assert.strictEqual(summary.run.hub.charterScope, 'discovery');
+    assert.strictEqual(summary.summary.passed, 1);
+    assert.strictEqual(store.readArtifact(r.key, 'charter').scope, 'discovery');
   });
 
   await test('exploration keeps unverified observations as risks, not defects', async () => {

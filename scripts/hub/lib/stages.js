@@ -869,8 +869,11 @@ function createPipeline({ store, emit = () => {}, claudeBin = 'claude', spawn, e
     },
 
     // One short browser session for a focused follow-up or platform exploration.
-    runCharter({ kind, charter, sourceRunId = null } = {}) {
+    runCharter({ kind, charter, scope, sourceRunId = null } = {}) {
       if (!['ad-hoc', 'exploratory'].includes(kind)) throw httpError(400, 'unknown testing mode');
+      const charterText = String(charter || '').trim().slice(0, 1000);
+      const charterScope = kind === 'exploratory' ? (scope || (charterText ? 'focused' : 'discovery')) : 'focused';
+      if (!['focused', 'discovery'].includes(charterScope) || (kind !== 'exploratory' && charterScope === 'discovery')) throw httpError(400, 'unknown exploration scope');
       if (kind === 'ad-hoc' && !/^execu_[A-Za-z0-9_-]+$/.test(String(sourceRunId || ''))) throw httpError(400, 'choose a completed run');
       const previous = sourceRunId ? readSummary(root, `executions/${sourceRunId}`) : null;
       if (kind === 'ad-hoc' && !previous) throw httpError(404, 'the source run has no summary');
@@ -880,9 +883,9 @@ function createPipeline({ store, emit = () => {}, claudeBin = 'claude', spawn, e
       if (!target) throw httpError(409, 'set an app URL in Setup before exploring');
       const focus = previous ? (previous.testCases || []).filter((c) => ['failed', 'blocked', 'warning', 'flaky'].includes(c.status)).map((c) => ({ name: c.name, status: c.status, note: (c.steps || []).map((s) => s.note).filter(Boolean).slice(0, 2) })).slice(0, 8) : [];
       const id = `CHARTER-${Date.now()}`;
-      const title = kind === 'ad-hoc' ? 'Ad hoc follow-up' : 'Platform exploration';
+      const title = kind === 'ad-hoc' ? 'Ad hoc follow-up' : charterScope === 'discovery' ? 'Platform discovery' : 'Platform exploration';
       store.createStory(id, { title, suiteOnly: kind, charterOnly: true });
-      store.writeArtifact(id, 'charter', { kind, charter: String(charter || '').trim().slice(0, 1000), sourceRunId, focus });
+      store.writeArtifact(id, 'charter', { kind, scope: charterScope, charter: charterText, sourceRunId, focus });
       begin(id, 'run');
       const startedAt = Date.now();
       const job = { stage: 'run', child: null, cancelled: false };
@@ -894,8 +897,8 @@ function createPipeline({ store, emit = () => {}, claudeBin = 'claude', spawn, e
           await browser.reset(root, prep.session, target);
           const pick = store.modelFor('run');
           const { child, done } = runClaude({
-            prompt: prompts.charterPrompt({ kind, charter: String(charter || '').trim() || (kind === 'ad-hoc' ? 'Investigate nearby paths and unresolved findings.' : 'Map the main user journeys and risks.'), focus, target, pluginRoot: PLUGIN_ROOT, ...(kind === 'exploratory' ? explorationLanguages(root) : {}), ...prep }),
-            jsonSchema: kind === 'exploratory' ? prompts.EXPLORATORY_SCHEMA : prompts.CHARTER_SCHEMA,
+            prompt: prompts.charterPrompt({ kind, scope: charterScope, charter: charterText || (kind === 'ad-hoc' ? 'Investigate nearby paths and unresolved findings.' : 'Map visible areas, sample the main user journeys, and check for reproducible defects.'), focus, target, pluginRoot: PLUGIN_ROOT, ...(kind === 'exploratory' ? explorationLanguages(root) : {}), ...prep }),
+            jsonSchema: kind === 'exploratory' ? (charterScope === 'discovery' ? prompts.DISCOVERY_SCHEMA : prompts.EXPLORATORY_SCHEMA) : prompts.CHARTER_SCHEMA,
             tools: prompts.CARD_TOOLS, allowedTools: prompts.CARD_ALLOWED_TOOLS,
             disallowedTools: [...prompts.RUN_DISALLOWED_TOOLS, ...prompts.cardDisallowed(kind)], permissionMode: 'acceptEdits',
             lean: true, model: pick.model, effort: pick.effort, maxBudgetUsd: settings.maxBudgetUsd,
@@ -905,6 +908,7 @@ function createPipeline({ store, emit = () => {}, claudeBin = 'claude', spawn, e
           if (!result.ok) throw new Error(result.error || 'exploration stopped');
           const out = structuredFrom(result, 'findings');
           if (!out || !Array.isArray(out.findings)) throw new Error('exploration returned no structured findings');
+          if (charterScope === 'discovery' && (!out.platformBrief || !Array.isArray(out.platformBrief.mainAreas) || !Array.isArray(out.platformBrief.journeys))) throw new Error('discovery returned no structured platform brief');
           const observedFindings = out.findings.filter((f) => f && f.title).map((f) => ({
             ...f, evidence: (Array.isArray(f.evidence) ? f.evidence : []).filter((p) => typeof p === 'string' && p.startsWith(`${prep.runDir}/`) && !p.includes('..') && fs.existsSync(path.join(root, p))),
           }));
@@ -920,8 +924,8 @@ function createPipeline({ store, emit = () => {}, claudeBin = 'claude', spawn, e
           const endedAt = Date.now();
           const summary = writeRunArtifacts(root, { prep, specFiles: [], title: `${title} — ${new Date(startedAt).toISOString().slice(0, 10)}`, settings,
             cases: [{ spec: '', n: 1, name: title, status: findings.length ? 'failed' : 'passed', note, durationMs: endedAt - startedAt, steps: [], screenshots: [], defects: findings }],
-            siteWide: [], total: 1, t0: startedAt, stopped: null, hub: { usage: result.usage || null, charterKind: kind } });
-          const md = [`# ${title}`, '', `Target: ${target}`, `Charter: ${String(charter || '').trim() || 'General platform review'}`,
+            siteWide: [], total: 1, t0: startedAt, stopped: null, hub: { usage: result.usage || null, charterKind: kind, charterScope } });
+          const md = [`# ${title}`, '', `Target: ${target}`, `Charter: ${charterText || 'General platform review'}`,
             `Started: ${new Date(startedAt).toISOString()}`, `Ended: ${new Date(endedAt).toISOString()}`,
             `Duration: ${Math.round((endedAt - startedAt) / 1000)} s`, `Experiments: ${Number.isInteger(out.experiments) ? out.experiments : 'Not recorded'}`,
             '', '## Brief', note, '', '## Areas observed', ...(out.areas || []).map((x) => `- ${x}`),
@@ -937,6 +941,21 @@ function createPipeline({ store, emit = () => {}, claudeBin = 'claude', spawn, e
             '', '## Test data created', ...(createdData.length ? createdData.map((x) => `- ${x}`) : ['- None recorded']),
             '', '## Suggested next tests', ...(out.nextTests || []).map((x) => `- ${x}`), '', '## Limits', ...(out.limitations || []).map((x) => `- ${x}`), ''].join('\n');
           fs.writeFileSync(path.join(root, prep.runDir, 'exploration.md'), md);
+          if (charterScope === 'discovery') {
+            const brief = out.platformBrief;
+            const bullet = (items, empty = 'None observed') => items.length ? items.map((x) => `- ${x}`) : [`- ${empty}`];
+            const platformMd = ['# Starter platform brief', '', `Target: ${target}`, `Observed: ${new Date(startedAt).toISOString()}`,
+              'Scope: First pass, limited to 12 meaningful browser actions. This maps observed behavior; unvisited features are not verified.',
+              '', '## What the platform appears to do', brief.overview || 'Purpose not established from the visited pages.',
+              '', '## Roles observed', ...bullet(brief.roles || [], 'No roles established'),
+              '', '## Main areas observed', ...(brief.mainAreas.length ? brief.mainAreas.map((area) => `- **${area.name}** (${area.url}): ${area.observedPurpose}`) : ['- No areas reached']),
+              '', '## Journeys sampled', ...(brief.journeys.length ? brief.journeys.flatMap((journey) => [`### ${journey.name}`, ...journey.stepsObserved.map((step, i) => `${i + 1}. ${step}`), `Observed result: ${journey.observedResult}`, '']) : ['- No journeys completed']),
+              '## Confirmed defects', ...bullet(findings.map((f) => `${f.title} (${f.severity}); reproduction and evidence in exploration.md`), 'None confirmed'),
+              '', '## Open questions and unknowns', ...bullet([...new Set([...(brief.unknowns || []), ...questions])], 'None recorded'),
+              '', '## Not covered', ...bullet([...new Set([...gaps, ...(out.limitations || [])])], 'No additional gaps recorded'),
+              '', '## Suggested next tests', ...bullet(out.nextTests || [], 'None suggested'), ''].join('\n');
+            fs.writeFileSync(path.join(root, prep.runDir, 'platform-brief.md'), platformMd);
+          }
           store.writeArtifact(id, 'exploration', { ...out, notes, findings });
           await makeHtmlReport(root, prep.runDir);
           end(id, 'run', { status: 'done', runDir: prep.runDir, summary: summary.summary, usage: result.usage || null, toolCalls: result.toolCalls || 0, durationMs: Date.now() - startedAt });
