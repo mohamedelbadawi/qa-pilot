@@ -4,7 +4,7 @@
 
 ## QA Pilot Hub — everything in one place (0.31)
 
-New Hub workflows: [UAT review, test data, named smoke/regression suites, exploration, mobile readiness, and owner recommendations](./docs/hub-workflows.md).
+New Hub workflows: [UAT review, test data, custom test collections, exploration, mobile readiness, and owner recommendations](./docs/hub-workflows.md).
 
 Open it with `/hub` in Claude Code, from a terminal (`node <plugin>/scripts/hub/server.js`, from any folder), or by double-clicking the desktop launcher the hub can create for you. It runs at http://127.0.0.1:7380 — only reachable from your machine, protected by a per-launch token.
 

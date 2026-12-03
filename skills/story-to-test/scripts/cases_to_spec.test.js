@@ -62,8 +62,27 @@ test('writes test/<KEY>/<KEY>.md with header, ACs, clarifications, scenarios and
   assert.match(md, /## Clarifications[\s\S]*\*\*Q:\*\* How long/);
   assert.match(md, /^1\. \*\*user submits a valid review\*\* \[PROJ-71\] _\(covers: AC1\)_$/m);
   assert.match(md, /^ {3}- Click Submit — Expect: "Thank you for your review\." is visible$/m);
-  assert.match(md, /^ {3}- api: reviews\.list_for_product product=1$/m, 'driver prefix kept verbatim');
+  assert.match(md, /^ {3}- api: reviews\.list_for_product product=1 — Expect: the review is returned$/m, 'catalog operation keeps its expected result');
   assert.match(md, /^2\. \*\*user submits an empty review\*\*$/m, 'not-created case has no key');
+});
+
+test('preserves meaningful spaces and keeps the UI baseline directive intact', () => {
+  const dir = project();
+  const steps = [
+    { type: 'action', text: 'Enter "A  B" into Search' },
+    { type: 'validate', text: 'ui-check: image design.png — mode: reference', expected: 'The query field displays "A  B".' },
+  ];
+  fs.writeFileSync(path.join(dir, 'input.json'), JSON.stringify({ storyId: 'P-1', cases: [{ title: 'Query field', steps }] }));
+  assert.equal(run(['--cases', 'input.json'], { cwd: dir }).code, 0);
+  const md = fs.readFileSync(path.join(dir, 'test/P-1/P-1.md'), 'utf8');
+  assert.ok(md.includes('Enter "A  B" into Search'));
+  assert.ok(md.includes('ui-check: image design.png — mode: reference\n     Expect: The query field displays "A  B".'));
+  steps[1].expected = ' ';
+  fs.writeFileSync(path.join(dir, 'input.json'), JSON.stringify({ storyId: 'P-1', cases: [{ title: 'Query field', steps }] }));
+  const retry = run(['--cases', 'input.json', '--force'], { cwd: dir });
+  assert.equal(retry.code, 2);
+  assert.match(retry.out.error.message, /case 1.*step 2.*expected result/);
+  assert.equal(fs.readFileSync(path.join(dir, 'test/P-1/P-1.md'), 'utf8'), md);
 });
 
 test('the generated spec resolves to browser + api drivers via spec_drivers.js', () => {

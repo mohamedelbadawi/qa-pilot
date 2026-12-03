@@ -213,6 +213,16 @@ function req(base, method, p, { body, token, host } = {}) {
     const overview = (await req(base, 'GET', P('/overview'), { token: T })).json;
     assert.deepStrictEqual(overview.savedSuites.smoke, [first]);
     assert.strictEqual((await req(base, 'PUT', P('/suites/smoke'), { token: T, body: { cases: ['test/s1/a.md#99'] } })).status, 400);
+    const collection = 'Checkout critical paths';
+    const route = `/suites/${encodeURIComponent(collection)}`;
+    assert.strictEqual((await req(base, 'PUT', P(route), { token: T, body: { cases: [first] } })).status, 200);
+    assert.deepStrictEqual((await req(base, 'GET', P('/overview'), { token: T })).json.savedSuites[collection], [first]);
+    assert.strictEqual((await req(base, 'PATCH', P(route), { token: T, body: { name: 'Checkout release' } })).status, 200);
+    const renamed = (await req(base, 'GET', P('/overview'), { token: T })).json.savedSuites;
+    assert.deepStrictEqual(renamed['Checkout release'], [first]);
+    assert.ok(!Object.hasOwn(renamed, collection));
+    assert.strictEqual((await req(base, 'DELETE', P('/suites/Checkout%20release'), { token: T })).status, 200);
+    assert.ok(!Object.hasOwn((await req(base, 'GET', P('/overview'), { token: T })).json.savedSuites, 'Checkout release'));
     const data = await req(base, 'PUT', P('/test-data'), { token: T, body: { scope: 'project', fixture: { name: 'buyer', values: { password: { envSecret: 'BUYER_PASSWORD' } } } } });
     assert.strictEqual(data.status, 200, data.text);
     assert.strictEqual((await req(base, 'GET', P('/test-data'), { token: T })).json.project[0].name, 'buyer');

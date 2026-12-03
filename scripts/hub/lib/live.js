@@ -157,6 +157,7 @@ function buildLive({ L, progress, summary, filed = [], finished = false, runDir 
       id: r.id, spec: r.spec, n: r.n, name: r.name, jira: r.jira,
       status, note: p.note || s?.note || null, startedAt: p.startedAt || s?.startedAt || null, endedAt: p.endedAt || s?.endedAt || null,
       steps,
+      ...(s?.visualReview ? { visualReview: s.visualReview } : {}),
       blockedBy: s?.blockedBy || null,
       durationMs: s && s.durationMs ? s.durationMs : p.startedAt && p.endedAt ? Date.parse(p.endedAt) - Date.parse(p.startedAt) : null,
       evidence: [...new Set([

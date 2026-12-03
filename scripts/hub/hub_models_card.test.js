@@ -137,6 +137,57 @@ const fakePrepare = (root) => {
     assert.deepStrictEqual([argOf(seen2[0], '--model'), argOf(seen2[1], '--model')], ['claude-sonnet-5-5', 'claude-opus-5-5'], 'only the test case with a design check uses the stronger model');
   });
 
+  await test('smart routing chooses profiles by steps, preserves chains and coalesces equal profiles', async () => {
+    const { routeSpec } = require('./lib/model_routing.js');
+    const store = createStore(project());
+    const header = [];
+    const blocks = [
+      'api: shop.lookup(id=2) → 200', 'db: shop.count() — Expect: 3 rows',
+      'Open the page and check the heading', 'ui-check: figma 123:4 — mode: reference',
+      'ui-check: figma 123:4 — mode: exact', 'Open account settings',
+    ].map((step, i) => ({ n: i + 1, text: `${i + 1}. **Case**\n   - ${step}` }));
+    const groups = (stateful = false) => routeSpec({ header, blocks, stateful }, store.settings(), true);
+    const layout = g => g.map(s => [s.phase, s.blocks.map(b => b.n), s.visual]);
+    assert.deepStrictEqual(layout(groups()), [['routine', [1, 2], false], ['run', [3, 4], true], ['uicheck', [5], true], ['run', [6], false]]);
+    assert.deepStrictEqual(layout(groups(true)), [['uicheck', [1, 2, 3, 4, 5, 6], true]]);
+    store.saveSettings({ models: { run: store.modelFor('uicheck') } });
+    assert.equal(groups().length, 2);
+    store.saveSettings({ modelRouting: 'fixed' });
+    assert.equal(groups().length, 1);
+  });
+
+  await test('a reference-mode warning gets one evidence-only review and retains its verdict and usage', async () => {
+    const dir = project(); const store = createStore(dir); const seen = [];
+    fs.writeFileSync(path.join(dir, 'test/S1/a.md'), '## Scenarios\n1. **Compare cart**\n   - ui-check: figma 2:2 — mode: reference\n   - must: cart icon present');
+    const images = ['baseline', 'actual'].map(k => `executions/execu_x/browser-sessions/run-1-ab/screenshots/s1-cart-ui-check-${k}.png`);
+    const primary = fakeSpawn(seen, prompt => {
+      const out = verdicts({ 1: 'warning' })(prompt);
+      out.results[0].note = 'Visual uncertainty: unclear icon';
+      out.results[0].screenshots = images;
+      for (const image of images) fs.writeFileSync(path.join(dir, image), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wlqm5kAAAAASUVORK5CYII=', 'base64'));
+      return out;
+    });
+    let message;
+    const spawn = (bin, args) => {
+      if (!args.includes('--input-format')) return primary(bin, args);
+      const child = fakeSpawn(seen, { assessment: 'The baseline and actual have different cart icon shapes.' })(bin, args);
+      child.stdin = new PassThrough();
+      child.stdin.on('data', d => { message = JSON.parse(d); });
+      return child;
+    };
+    const p = createPipeline({ store, spawn, prepare: fakePrepare, browser: fakeBrowser([]) });
+    const r = p.runSuite('S1', { mode: 'single' });
+    await until(() => store.getStory(r.key).stages.run.status === 'done');
+    const summary = JSON.parse(fs.readFileSync(path.join(dir, 'executions/execu_x/run-summary.json')));
+    const sessions = summary.run.hub.modelSessions;
+    assert.deepStrictEqual(sessions.map(x => x.model), ['claude-sonnet-5-5', 'claude-opus-5-5']);
+    assert.equal(argOf(seen[1], '--tools'), '');
+    assert.deepStrictEqual(message.message.content.map(c => c.type), ['text', 'image', 'image']);
+    assert.equal(summary.testCases[0].status, 'warning');
+    assert.equal(summary.run.hub.usage.output, 400);
+    assert.match(sessions[1].assessment, /cart icon/);
+  });
+
   await test('parallel mode keeps the full-skill path (more quota, one browser per spec)', async () => {
     const dir = project();
     const store = createStore(dir);
@@ -188,13 +239,13 @@ const fakePrepare = (root) => {
     assert.match(argOf(seen[0], '-p'), /Test cases 1–2 of 2 — a stateful chain/);
   });
 
-  await test('named smoke suite runs only its selected scenario', async () => {
+  await test('custom collection runs only its selected scenario', async () => {
     const dir = project();
     fs.writeFileSync(path.join(dir, 'test', 'S1', 'a.md'), '# Spec\n\n## Scenarios\n1. **first**\n   - x\n2. **second**\n   - y\n');
-    savedSuites.save(dir, 'smoke', ['test/S1/a.md#2']);
+    savedSuites.save(dir, 'Checkout critical paths', ['test/S1/a.md#2']);
     const store = createStore(dir); const seen = [];
     const p = createPipeline({ store, spawn: fakeSpawn(seen, verdicts()), prepare: fakePrepare, browser: fakeBrowser([]) });
-    const r = p.runSuite('smoke', { mode: 'efficient' });
+    const r = p.runSuite('Checkout critical paths', { mode: 'efficient' });
     await until(() => store.getStory(r.key).stages.run.status === 'done');
     assert.strictEqual(seen.length, 1);
     const summary = JSON.parse(fs.readFileSync(path.join(dir, 'executions', 'execu_x', 'run-summary.json'), 'utf8'));
@@ -248,6 +299,7 @@ const fakePrepare = (root) => {
     const envFile = path.join(dir, 'environments', 'qc.json');
     fs.writeFileSync(envFile, JSON.stringify({ portalUrl: 'https://shop.example.com' }));
     const store = createStore(dir);
+    store.saveSettings({ modelRouting: 'fixed' });
     const p = createPipeline({ store, spawn: fakeSpawn([], verdicts()), prepare: fakePrepare, browser: fakeBrowser([]) });
     const r = p.runSuite('S1', { mode: 'single' });
     await until(() => store.getStory(r.key).stages.run.status === 'done');
@@ -266,6 +318,9 @@ const fakePrepare = (root) => {
     assert.equal(latest.hub.costUsd, undefined);
     assert(Number.isFinite(compare().single.durationMs));
     assert.strictEqual(compare().efficient, undefined);
+    store.saveSettings({ modelRouting: 'smart' });
+    assert.deepStrictEqual(compare(), {}, 'a routing change invalidates the settings comparison');
+    store.saveSettings({ modelRouting: 'fixed' });
     fs.writeFileSync(envFile, JSON.stringify({ portalUrl: 'https://other.example.com' }));
     assert.deepStrictEqual(compare(), {});
   });
@@ -375,20 +430,68 @@ const fakePrepare = (root) => {
     assert.match(argOf(seen3[0], '--system-prompt'), /you have no tools/);
   });
 
-  await test('single mode: one session per spec, independent cases reset by Claude, live progress via progress.js', async () => {
+  await test('single mode: one session per spec, one handoff records a verdict and prepares the next independent case', async () => {
     const dir = project();
     fs.writeFileSync(path.join(dir, 'test', 'S1', 'a.md'), '# Spec\nTarget: https://t.example\n\n## Scenarios\n1. **a**\n   - x\n2. **b**\n   - y\n3. **c**\n   - z\n');
     const store = createStore(dir); const seen = []; const bl = [];
-    const p = createPipeline({ store, spawn: fakeSpawn(seen, verdicts()), prepare: fakePrepare, browser: fakeBrowser(bl) });
+    const returnVerdicts = (prompt) => {
+      const key = store.listStories()[0].key;
+      const start = Date.now() - 5000;
+      const stamp = offset => new Date(start + offset).toISOString();
+      store.writeArtifact(key, 'progress', { scenarios: {
+        'test/S1/a.md#1': { status: 'passed', startedAt: stamp(0), endedAt: stamp(1200) },
+        'test/S1/a.md#2': { status: 'passed', startedAt: stamp(1500), endedAt: stamp(4000) },
+        'test/S1/a.md#3': { status: 'running', startedAt: stamp(4100) },
+      } });
+      return verdicts()(prompt);
+    };
+    const p = createPipeline({ store, spawn: fakeSpawn(seen, returnVerdicts), prepare: fakePrepare, browser: fakeBrowser(bl) });
     const r = p.runSuite('S1', { mode: 'single' });
     await until(() => store.getStory(r.key).stages.run.status === 'done');
     assert.strictEqual(seen.length, 1);
     const card = argOf(seen[0], '-p');
     assert.match(card, /Test cases 1–3 of 3 — independent/);
-    assert.match(card, /Before EACH test case after the first, reset it yourself/);
-    assert.match(card, /progress\.js" --file \.agentex\/hub\/stories\/[A-Z0-9-]+\/progress\.json --spec test\/S1\/a\.md/);
+    assert.match(card, /advance\.js" "executions\/execu_x\/case-group-1.json"/);
+    assert.doesNotMatch(card, /progress\.js|cookie-clear|localstorage-clear/);
     assert.deepStrictEqual(bl, ['open run-1-ab', 'reset run-1-ab https://t.example', 'close run-1-ab'], 'the spec\'s own Target: wins over the environment address');
+    const summary = JSON.parse(fs.readFileSync(path.join(dir, 'executions/execu_x/run-summary.json'), 'utf8'));
+    assert.deepStrictEqual(summary.testCases.slice(0, 2).map(c => c.durationMs), [1200, 2500]);
+    assert.equal(summary.summary.passed, 3);
     assert.strictEqual(store.getStory(r.key).stages.run.mode, 'single');
+  });
+
+  await test('case handoff retries a failed reset, preserves timing, and never clears a stateful chain', async () => {
+    const dir = project();
+    const runDir = 'executions/execu_x';
+    const spec = 'test/S1/a.md';
+    const store = createStore(dir);
+    const key = store.createStory('SUITE-1').key;
+    store.writeArtifact(key, 'live', { runDir });
+    const progressFile = path.relative(dir, store.artifactPath(key, 'progress'));
+    const startedAt = '2026-01-01T00:00:00Z';
+    store.writeArtifact(key, 'progress', { scenarios: { [spec + '#1']: { status: 'running', startedAt } } });
+    fs.mkdirSync(path.join(dir, runDir), { recursive: true });
+    const plan = { spec, progressFile, cases: [1, 3, 5], chain: false, session: 'run-x', startUrl: 'https://example.test' };
+    const planFile = runDir + '/case-group-1.json';
+    const save = () => fs.writeFileSync(path.join(dir, planFile), JSON.stringify(plan));
+    save();
+    let resets = 0;
+    const go = (n, reset) => require('./advance.js').advance([planFile, n, 'passed', 'OK'], { cwd: dir, reset });
+    const rows = () => store.readArtifact(key, 'progress').scenarios;
+    await assert.rejects(go(3), /has not started/);
+    await assert.rejects(go(1, async () => { throw new Error('offline'); }), /offline/);
+    const end = rows()[spec + '#1'].endedAt;
+    assert.equal(rows()[spec + '#3'], undefined);
+    const reset = async () => { resets++; };
+    await go(1, reset);
+    await go(1, reset);
+    assert.equal(rows()[spec + '#1'].endedAt, end);
+    assert.equal(rows()[spec + '#3'].status, 'running');
+    plan.chain = true;
+    save();
+    await go(3, reset);
+    assert.equal(resets, 1);
+    assert.equal(rows()[spec + '#5'].status, 'running');
   });
 
   await test('find.js: short lines with refs, clickable ancestors, frames; nothing found exits 1', async () => {
