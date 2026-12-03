@@ -16,8 +16,8 @@
 // --out      default: test/<storyId>/<storyId>.md under the current folder.
 //
 // Steps: an `action` step becomes a bullet as written; a `validate` step becomes
-// "<text> — Expect: <expected>". A step that starts with a driver prefix
-// (api: db: kb: ui-check:) is kept verbatim so it routes to its driver.
+// "<text> — Expect: <expected>". UI and KB directives keep their argument line
+// intact, with the observation on an indented continuation line.
 //
 // Never overwrites an existing spec without --force; only writes under the current
 // folder. Output: ONE JSON line. Exit 0 = written · 2 = bad input / refused.
@@ -27,7 +27,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const USAGE = 'usage: cases_to_spec.js --cases <cases.json> [--created <execute-output.json>] [--target <url>] [--env <name>] [--out <file.md>] [--force]';
-const PREFIX = /^\s*(api|db|kb|ui-check):/i;
+const SEPARATE_EXPECTATION = /^(kb|ui-check):/i;
 
 function parseArgs(argv) {
   const a = {};
@@ -55,14 +55,15 @@ function conditionOf(title) {
 
 const oneLine = (s) => String(s || '').replace(/\s+/g, ' ').trim();
 
+// Flatten Markdown line breaks, preserving significant spaces inside test values.
+const stepText = (s) => String(s ?? '').replace(/(?:\r\n|[\r\n])+[ \t]*/g, ' ').trim();
+
 function stepLine(step) {
-  const text = oneLine(step.text);
-  if (PREFIX.test(text)) return text;
-  if (step.type === 'validate') {
-    const expected = oneLine(step.expected);
-    return expected ? `${text} — Expect: ${expected}` : `${text} — Expect: as described`;
-  }
-  return text;
+  const text = stepText(step.text);
+  if (step.type !== 'validate') return text;
+  const expected = stepText(step.expected);
+  const separator = SEPARATE_EXPECTATION.test(text) ? '\n     ' : ' — ';
+  return `${text}${separator}Expect: ${expected}`;
 }
 
 function buildSpec(spec, { createdByTitle = {}, target, env } = {}) {
@@ -105,6 +106,8 @@ function shapeError(spec) {
     if (!c || !String(c.title || '').trim()) return `case ${i + 1} has no title`;
     if (!Array.isArray(c.steps) || !c.steps.length) return `case ${i + 1} ("${c.title}") has no steps`;
     if (c.steps.some((s) => !s || !String(s.text || '').trim())) return `case ${i + 1} ("${c.title}") has a step with no text`;
+    const empty = c.steps.findIndex(s => s.type === 'validate' && !stepText(s.expected));
+    if (empty !== -1) return `case ${i + 1} ("${c.title}"), step ${empty + 1}: supply the expected result for this check`;
   }
   return null;
 }

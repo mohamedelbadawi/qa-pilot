@@ -29,7 +29,8 @@ const PHASES = {
   gaps: { label: 'Gap review', hint: 'finds what the story does not say — the hardest thinking in the flow', model: 'claude-opus-5-5', effort: 'high' },
   cases: { label: 'Draft test cases', hint: 'structured cases from the ACs and your answers', model: 'claude-sonnet-5-5', effort: 'medium' },
   run: { label: 'Run test cases', hint: 'many short browser steps plus a verdict on each', model: 'claude-sonnet-5-5', effort: 'medium' },
-  uicheck: { label: 'Design checks', hint: 'used instead of "Run" when a spec has ui-check: steps', model: 'claude-opus-5-5', effort: 'high' },
+  routine: { label: 'Routine catalog checks', hint: 'short API or database cases with explicit expected results in smart routing', model: 'claude-haiku-5-5', effort: 'low' },
+  uicheck: { label: 'Design checks', hint: 'exact or unspecified design checks in smart routing; all design checks in fixed routing', model: 'claude-opus-5-5', effort: 'high' },
   bugs: { label: 'Draft bug reports', hint: 'rewrites the run\'s findings; you review before filing', model: 'claude-haiku-5-5', effort: 'low' },
   check: { label: 'Connection test', hint: 'only checks that sign-in works', model: 'claude-haiku-5-5', effort: 'low' },
 };
@@ -40,10 +41,11 @@ const defaultModels = () => Object.fromEntries(Object.entries(PHASES).map(([k, v
 
 const DEFAULT_SETTINGS = {
   models: defaultModels(),  // per phase {model, effort}
+  modelRouting: 'smart',
   maxBudgetUsd: 2,          // per background run (--max-budget-usd)
   targetUrl: '',            // default Target: for generated specs
   environment: '',          // default env: for generated specs
-  runMode: 'single',        // 'single' = one session per spec (measured cheapest, fastest, most accurate); 'efficient' = one session per test case; 'parallel' = full skill
+  runMode: 'single',        // 'single' = group adjacent cases by model within a spec; 'efficient' = one session per test case; 'parallel' = full skill
 };
 
 function normalizeKey(key) {
@@ -110,6 +112,12 @@ function createStore(projectRoot) {
         }
       }
       delete next.model;
+      if (patch.modelRouting !== undefined) {
+        if (!['smart', 'fixed'].includes(patch.modelRouting)) {
+          const e = new Error('modelRouting must be smart or fixed'); e.status = 400; throw e;
+        }
+        next.modelRouting = patch.modelRouting;
+      }
       if (patch.maxBudgetUsd !== undefined) {
         const n = Number(patch.maxBudgetUsd);
         if (!Number.isFinite(n) || n <= 0 || n > 100) {

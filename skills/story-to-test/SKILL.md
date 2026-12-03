@@ -47,8 +47,13 @@ the same file test-design uses) and `config/project.json` → `defaultEnvironmen
 environment's `portalUrl` and `users` (handles only).
 
 ### 2. Gap review
-Compare the story against its epic, linked issues and the conventions, and list every gap.
-Check at least:
+Read each acceptance criterion as a decision a tester must make: under which starting
+state, after which input or event, what observable result separates pass from fail?
+Keep the AC numbering, qualifiers and boundaries. Distinguish required behavior from
+examples and observations of the current build. A search example naming three matches
+does not establish that exactly three exist. Compare the story with its epic, linked
+issues and conventions; ask about a difference only when it changes setup or the verdict.
+Use these categories where relevant:
 
 | Category | Look for |
 |---|---|
@@ -81,7 +86,7 @@ steps 2–5 once): title `<Persona> || <Feature> || <condition>`, structured ste
 `{type: action|validate, text, expected}`, setup steps from the conventions file.
 
 Add per case: `covers` (AC numbers and gap ids it covers) and `priority` (High/Medium/Low).
-Cover happy path, negative, edge/boundary and each answered gap. Where a check belongs to a
+Map an answered gap to an existing case when it refines the same condition. Add negative or boundary cases where the requirement gives a distinct expected result. Where a check belongs to a
 driver, write the step with its prefix (`api:` / `db:` / `ui-check:`) — only entries that
 exist in `integration/`; otherwise keep it a prose browser step.
 

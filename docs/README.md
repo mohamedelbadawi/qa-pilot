@@ -5,6 +5,7 @@ quick tour.
 
 | Doc | What it covers |
 |-----|----------------|
+| [Plugin process map](./plugin-process-map.md) | End-to-end flow, human decisions, runner modes, Jira writes, tokens and artifact locations. |
 | [Using Claude Code](./using-claude-code.md) | New to Claude Code itself? Start here — typing requests, slash commands, approving actions. |
 | [Getting Started](./getting-started.md) | Install → browser driver → `/agentex:init-test` → permissions → first run. |
 | [Test Execution](./test-execution.md) | The core flow — sequential vs. parallel modes, writing specs (browser, API, DB steps), output layout. |
