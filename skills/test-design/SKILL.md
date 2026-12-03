@@ -115,32 +115,16 @@ e.g. Figma, and translation tables from the tags yourself).
 
 Group the ACs into **test conditions**. Each test condition maps to ONE test case.
 
-### Generic condition categories
+For each in-scope AC, identify the actor, starting state, trigger and observable
+outcome. Preserve exact boundaries (inclusive/exclusive), permissions and allowed
+alternatives. Separate required behavior from background examples or a known defect.
+If the available sources support two different verdicts, put the decision and its AC
+in the bundled clarification round. Keep independently testable parts of the AC.
 
-| AC Content | Test Condition → Test Case Title |
-|---|---|
-| UI structure, layout, icons, design reference | `user checks the page UI` |
-| All text labels, titles, subtitles (every supported language) | `user checks the page text` |
-| Button click with action/navigation result | `user checks the [button name] functionality` |
-| Valid input values accepted | `user checks valid input` |
-| Invalid input (empty, special chars, wrong type, spaces) | `user checks invalid input` |
-| Dropdown / selection logic | `user checks [dropdown name] selection` |
-| Error / validation messages | `user checks the [feature] error message` |
-| Counter/summary values | typically included in the UI check |
-
-The conventions file may add project-specific categories (e.g. a helper panel, a read-only
-info section) — treat each as its own test case whenever the story includes that element.
-
-### Rules for identifying conditions
-
-1. **One test case per condition** — never merge two conditions into one test case.
-2. **Text is always separate from UI** — even a one-scenario story gets its own text test case.
-3. **Each button gets its own test case** — e.g. Next and Back are separate.
-4. **No inputs in the story? No input test cases** — only create what the AC specifies.
-5. **Out-of-scope items** — if the AC says "handled separately" / "out of scope", do NOT
-   create a test case for it.
-6. **Conventions-file categories** — always a separate test case when the story includes that
-   element.
+Use a separate case for each distinct condition and for categories the project
+conventions require. Consider visible content, controls, navigation, valid/invalid
+values, empty and boundary states where the story defines them. A single case can
+cover several references when the same action and observation prove them all.
 
 The mapped conditions table (with a "covers" column) is presented **on the consolidated
 screen** (Step 6) — not as its own confirmation round.
@@ -162,26 +146,31 @@ story's context — or add the question to the one bundled round.
 - Feature comes from the feature map (a flow step like `Step5`, or a feature name — not the story ID).
 - Test condition is lowercase, no punctuation at the end, no quotes around it.
 
-Examples (with persona "SME User"): `SME User || Step5 || user checks the page UI`,
-`SME User || Login || user checks the page UI`
+Name the condition and outcome: `Shopper || Search || no matches displays an empty state`.
 
 ## Step 5 — Test Case Steps
 
-Every test case = the standard setup ActionSteps (from the conventions file, adjusted to the
-prerequisites of the story's step) followed by ValidateSteps for the condition:
+Write the shortest independently runnable sequence in the existing `{type, text, expected}`
+format. Start with necessary convention-defined setup, role, page/state and a named fixture
+or concrete non-secret input. Respect any declared stateful sequence.
 
-- **page UI** — open the story's design link (include it as an ActionStep so testers know the
-  reference); verify stepper/header/content/buttons/side panels/spacing against the design.
-- **page text** — one validate step per label per supported language (from conventions).
-- **[button] functionality** — default state, click, expected outcome (navigation or error, in
-  every supported language), and that the user stays/moves as expected.
-- **valid input** — per field: enter a valid value → accepted.
-- **invalid input** — per field: empty, special characters, unsupported type, leading/trailing
-  spaces → error shown.
-- **Conventions-file categories** — per the checks the conventions file defines for them.
+- An **action** names the control or operation and the value to use. Keep `expected` empty.
+- A **validate** step names where to look. Its `expected` gives the value, visible state,
+  or comparison that decides the verdict. For changing data, capture a baseline in the
+  case and compare against it. For a catalog operation, name the response field or row
+  and the required value. For design or translated copy, identify the supplied reference.
+- Use literal messages, status codes, counts and time limits only when the requirement,
+  confirmed clarification or controlled fixture establishes them. If the exact wording
+  is open but the meaning is specified, test the meaning. Leave unresolved behavior in
+  the coverage review with its reason.
+- Before presenting a case, read it without the story: can a second tester set it up,
+  perform the action and reach the same verdict? Replace “works correctly” with the
+  deciding observation. Omit redundant navigation instructions and repeated rationale.
 
-You write step *content* as structured JSON (`{type, text, expected}` — see the mechanics
-reference); the script owns the XML, IDs, and escaping.
+**Example.** If the AC requires an empty-results message, use a known no-match query
+from the search fixture. Action: submit that query on Products. Validate the results
+area. Expected: zero product cards are visible and a visible message says no products
+matched. Assert the exact message text only if the story specifies it.
 
 ## Step 6 — Validate, one screen, ONE approval
 
@@ -227,7 +216,7 @@ Flag anything uncovered and ask whether to add a test case for it (a new spec �
 ## Common Mistakes to Avoid
 
 - ❌ Creating a test case for something the AC marks "handled separately" / out of scope
-- ❌ Merging text and UI into one test case
+- ❌ Treating a sample result set as exhaustive without a controlled fixture or explicit requirement
 - ❌ Creating input test cases when the story has no input fields
 - ❌ Skipping non-primary-language text checks when the project is multilingual
 - ❌ Using a feature that doesn't match the feature map

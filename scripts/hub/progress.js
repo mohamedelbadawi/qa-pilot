@@ -41,7 +41,7 @@ function run(argv, { cwd = process.cwd() } = {}) {
   const now = new Date().toISOString();
   const cur = doc.scenarios[id] || {};
   const next = { ...cur, status: a.status };
-  if (a.status === 'running') { next.startedAt = now; delete next.endedAt; } else { next.endedAt = now; if (!next.startedAt) next.startedAt = now; }
+  if (a.status === 'running') { next.startedAt = now; delete next.endedAt; } else { next.endedAt = cur.endedAt || now; if (!next.startedAt) next.startedAt = now; }
   if (a.note) next.note = String(a.note).replace(/\s+/g, ' ').trim().slice(0, 300);
   if (a.evidence && /^executions[\\/]/.test(a.evidence) && !a.evidence.includes('..')) next.evidence = [...new Set([...(cur.evidence || []), a.evidence.replace(/\\/g, '/')])];
   doc.scenarios[id] = next;

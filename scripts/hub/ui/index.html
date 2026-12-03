@@ -560,6 +560,8 @@ const runBtn = (label, path, primary = true, extra = '') => `<button class="btn 
 async function runStage(path, body) { selStage = null; await act(() => api(`/api/stories/${encodeURIComponent(STORY.key)}/${path}`, { method: 'POST', body: body || {} }), 'Started'); }
 const modelName = (id) => ({ 'claude-opus-5-5': 'Opus 5.5', 'claude-sonnet-5-5': 'Sonnet 5.5', 'claude-haiku-5-5': 'Haiku 5.5', 'claude-fable-5-2': 'Fable 5.2' }[id] || id || 'default');
 const modelNote = (phase) => { const m = (OV.settings.models || {})[phase] || {}; return `<span class="muted" style="font-size:12px">Runs Claude in the background · <b>${esc(modelName(m.model))}</b>${m.effort ? ` · ${esc(m.effort)} effort` : ''} · <a href="#/setup">change</a></span>`; };
+const runModelNote = mode => OV.settings.modelRouting === 'smart' && mode !== 'parallel'
+  ? '<a class="muted" href="#/setup">Smart model routing</a>' : modelNote('run');
 
 function stagePanel(stage, s) {
   const st = s.stages[stage];
@@ -629,8 +631,8 @@ function stagePanel(stage, s) {
       const mode = ['efficient', 'parallel'].includes(OV.settings.runMode) ? OV.settings.runMode : 'single';
       return `<div class="card"><h2>${retrySource ? 'Retry failed cases' : 'Execute'}</h2>
         ${retrySource ? `<p>${plural(s.live.retryCases.length, 'case')} in this retry · <a href="#/run/${encodeURIComponent(retrySource)}">Original run</a></p>` : `<p class="muted">Claude runs <span class="mono">test/${esc(suite || '…')}</span> in a real browser with the test-execution skill, autonomously (no checkpoints), and writes the report, evidence and dashboard.</p>
-        <div class="row"><select id="runMode"><option value="efficient" ${OV.settings.runMode === 'efficient' ? 'selected' : ''}>One session per test case</option><option value="single" ${!['efficient', 'parallel'].includes(OV.settings.runMode) ? 'selected' : ''}>One session per spec (recommended)</option><option value="parallel" ${OV.settings.runMode === 'parallel' ? 'selected' : ''}>Parallel — one browser per spec (uses more quota)</option></select>
-        ${s.suiteOnly ? `<button class="btn primary" id="runBtn" ${s.running ? 'disabled' : ''}>Run again</button>` : `<button class="btn primary" id="runBtn" ${s.running || s.stages.spec.status !== 'done' ? 'disabled' : ''}>${r.status === 'done' ? 'Run again' : 'Run tests'}</button>`}${modelNote('run')}</div><div class="muted" id="storyRunComparison">${comparableRunNote(OV.storyComparison, mode)}</div>`}
+        <div class="row"><select id="runMode"><option value="efficient" ${OV.settings.runMode === 'efficient' ? 'selected' : ''}>One session per test case</option><option value="single" ${!['efficient', 'parallel'].includes(OV.settings.runMode) ? 'selected' : ''}>Group cases by spec (recommended)</option><option value="parallel" ${OV.settings.runMode === 'parallel' ? 'selected' : ''}>Parallel — one browser per spec (uses more quota)</option></select>
+        ${s.suiteOnly ? `<button class="btn primary" id="runBtn" ${s.running ? 'disabled' : ''}>Run again</button>` : `<button class="btn primary" id="runBtn" ${s.running || s.stages.spec.status !== 'done' ? 'disabled' : ''}>${r.status === 'done' ? 'Run again' : 'Run tests'}</button>`}<span id="runModelNote">${runModelNote(mode)}</span></div><div class="muted" id="storyRunComparison">${comparableRunNote(OV.storyComparison, mode)}</div>`}
         <div class="row" style="margin-top:8px">${pwBtn('btn small')}<span class="muted" style="font-size:12px">Watch the test browsers live while the run is going.</span></div>
         ${s.live ? `<div class="card" style="margin-top:12px;background:var(--panel-2)"><h2 style="margin-bottom:6px">Test cases</h2>${scenarioTable(s.live)}</div>` : ''}
         ${r.status === 'done' && r.runDir ? `<div class="banner ok" style="margin-top:14px"><div class="row spread"><div><b>Run finished</b> · <span class="mono">${esc(r.runDir)}</span></div>${countsBar(r.summary)}</div>
@@ -673,6 +675,7 @@ function scenarioTable(live, { filing = false } = {}) {
         <span class="pill ${r.status === 'passed' ? 'done' : esc(r.status)}">${esc(STATUS_WORD[r.status] || r.status)}</span>
         ${r.durationMs ? `<span class="mono muted" style="font-size:12px">${(r.durationMs / 1000).toFixed(r.durationMs < 10000 ? 1 : 0)} s</span>` : ''}</div>
       ${r.spec ? `<div class="sub2 mono muted">${esc(r.spec)}#${r.n}</div>` : ''}
+      ${r.visualReview ? `<div class="sub2"><b>Visual review</b> ${esc(r.visualReview)}</div>` : ''}
       ${r.note ? `<div class="sub2">${esc(r.note)}</div>` : ''}
       ${r.blockedBy ? `<div class="sub2">Blocked by ${esc(r.blockedBy)}</div>` : ''}
       ${(r.steps || []).filter((step) => ['failed', 'blocked', 'viewMismatch', 'warning'].includes(step.status)).map((step) =>
@@ -975,6 +978,7 @@ function wireStage(stage, s) {
   };
   const runMode = document.getElementById('runMode');
   if (runMode) runMode.onchange = () => {
+    document.getElementById('runModelNote').innerHTML = runModelNote(runMode.value);
     document.getElementById('storyRunComparison').innerHTML = comparableRunNote(OV.storyComparison, runMode.value);
   };
   const rb = document.getElementById('runBtn');
@@ -1034,13 +1038,14 @@ function renderRuns() {
 // ── Suites ─────────────────────────────────────────────────────────────────
 function renderSuites() {
   const catalog = OV.caseCatalog || [];
-  const saved = OV.savedSuites || { smoke: [], regression: [] };
+  const saved = OV.savedSuites || {};
   const mode = ['efficient', 'parallel'].includes(OV.settings.runMode) ? OV.settings.runMode : 'single';
-  const named = ['smoke', 'regression'].map((name) => `<div class="card" style="margin-top:14px"><div class="row spread"><div><h2 style="text-transform:capitalize">${name}</h2><p class="muted">Select scenarios from any spec. The original spec stays in place.</p></div><div class="row"><button class="btn small" data-save-suite="${name}">Save selection</button><button class="btn primary small" data-run-saved="${name}" ${saved[name].length ? '' : 'disabled'}>Run ${name}</button></div></div><div class="muted">${comparableRunNote(OV.suiteComparisons?.[name], 'single')}</div>
-    ${catalog.length ? `<div class="suite-picks">${catalog.map((c) => `<label class="suite-case"><input type="checkbox" data-suite-case="${name}" value="${esc(c.id)}" ${saved[name].includes(c.id) ? 'checked' : ''}><span>${esc(c.name)} <span class="mono muted">${esc(c.spec)}#${c.n}${c.stateful ? ' · stateful: select the whole spec' : ''}</span></span></label>`).join('')}</div>` : '<p class="muted">Add specs under test/ to build a suite.</p>'}</div>`).join('');
+  const named = Object.entries(saved).map(([name, ids]) => `<div class="card" style="margin-top:14px"><div class="row spread"><div><h2>${esc(name)}</h2><p class="muted">${plural(ids.length, 'selected case')} from the original specs.</p></div><div class="row"><button class="btn small" data-rename-suite="${esc(name)}">Rename</button><button class="btn small" data-delete-suite="${esc(name)}">Delete</button><button class="btn small" data-save-suite="${esc(name)}">Save selection</button><select aria-label="Run mode for ${esc(name)}" data-saved-mode="${esc(name)}"><option value="single">Group by spec</option><option value="efficient">Per test case</option></select><button class="btn primary small" data-run-saved="${esc(name)}" ${ids.length ? '' : 'disabled'}>Run collection</button></div></div><div class="muted" data-saved-comparison="${esc(name)}">${comparableRunNote(OV.suiteComparisons?.[name], 'single')}</div>
+    ${catalog.length ? `<div class="suite-picks">${catalog.map((c) => `<label class="suite-case"><input type="checkbox" data-suite-case="${esc(name)}" value="${esc(c.id)}" ${ids.includes(c.id) ? 'checked' : ''}><span>${esc(c.name)} <span class="mono muted">${esc(c.spec)}#${c.n}${c.stateful ? ' · stateful: select the whole spec' : ''}</span></span></label>`).join('')}</div>` : '<p class="muted">Add specs under test/ to build a collection.</p>'}</div>`).join('');
   $app.innerHTML = `<div class="page-header"><div><h1>Suites</h1><p class="sub">Run any folder under <span class="mono">test/</span> — Claude executes it in the background.</p></div><div class="page-actions">${pwBtn()}<button class="btn" id="pwStop" title="Stop Playwright's dashboard process">Stop</button></div></div>
     <div class="card"><div class="row spread"><h2>Spec folders</h2><span class="pill">${OV.suites.length} available</span></div>${OV.suites.length ? `<div class="suite-rows">${OV.suites.map((s) => `<div class="suite-row"><div><b class="mono">test/${esc(s.name)}</b><div class="muted">${plural(s.specs.length, 'spec')}</div></div><div class="suite-specs">${s.specs.map((f) => `<a target="_blank" rel="noreferrer" href="${fileUrl(`test/${s.name}/${f}`)}">${esc(f)}</a>`).join('')}</div>
-      <div class="suite-run-controls"><div class="suite-controls"><select aria-label="Run mode for ${esc(s.name)}" data-mode="${esc(s.name)}"><option value="efficient" ${OV.settings.runMode === 'efficient' ? 'selected' : ''}>Per test case</option><option value="single" ${!['efficient', 'parallel'].includes(OV.settings.runMode) ? 'selected' : ''}>One session per spec</option><option value="parallel" ${OV.settings.runMode === 'parallel' ? 'selected' : ''}>Parallel</option></select><button class="btn primary small" data-suite="${esc(s.name)}">Run suite</button></div><div class="muted" data-suite-comparison>${comparableRunNote(OV.suiteComparisons?.[s.name], mode)}</div></div></div>`).join('')}</div>` : '<div class="empty">No suites with specs in test/.</div>'}</div>${named}`;
+      <div class="suite-run-controls"><div class="suite-controls"><select aria-label="Run mode for ${esc(s.name)}" data-mode="${esc(s.name)}"><option value="efficient" ${OV.settings.runMode === 'efficient' ? 'selected' : ''}>Per test case</option><option value="single" ${!['efficient', 'parallel'].includes(OV.settings.runMode) ? 'selected' : ''}>Group cases by spec</option><option value="parallel" ${OV.settings.runMode === 'parallel' ? 'selected' : ''}>Parallel</option></select><button class="btn primary small" data-suite="${esc(s.name)}">Run suite</button></div><div class="muted" data-suite-comparison>${comparableRunNote(OV.suiteComparisons?.[s.name], mode)}</div></div></div>`).join('')}</div>` : '<div class="empty">No suites with specs in test/.</div>'}</div>
+    <div class="card" style="margin-top:14px"><div class="row spread"><div><h2>Collections</h2><p class="muted">Create a named selection of cases to run again. Existing specs stay in place.</p></div><span class="pill">${Object.keys(saved).length} collections</span></div><form id="newCollection" class="row"><label class="f">Collection name<input name="name" maxlength="60" required placeholder="Checkout critical paths"></label><button class="btn primary" type="submit">Create collection</button></form></div>${named}`;
   document.getElementById('pwStop').onclick = () => act(() => api('/api/pw-dashboard/stop', { method: 'POST' }), 'Playwright dashboard stopped');
   document.querySelectorAll('[data-mode]').forEach((select) => {
     select.onchange = () => {
@@ -1054,12 +1059,34 @@ function renderSuites() {
   }; });
   document.querySelectorAll('[data-save-suite]').forEach((b) => { b.onclick = async () => {
     const name = b.dataset.saveSuite;
-    const cases = [...document.querySelectorAll(`[data-suite-case="${name}"]:checked`)].map((x) => x.value);
-    await act(() => api(`/api/suites/${name}`, { method: 'PUT', body: { cases } }), `${name} selection saved`);
+    const cases = [...document.querySelectorAll('[data-suite-case]:checked')].filter((x) => x.dataset.suiteCase === name).map((x) => x.value);
+    await act(() => api(`/api/suites/${encodeURIComponent(name)}`, { method: 'PUT', body: { cases } }), `${name} selection saved`);
   }; });
   document.querySelectorAll('[data-run-saved]').forEach((b) => { b.onclick = async () => {
-    const r = await act(() => api('/api/suites/run', { method: 'POST', body: { suite: b.dataset.runSaved, mode: 'single' } }), `${b.dataset.runSaved} run started`);
+    const name = b.dataset.runSaved;
+    const selectedMode = [...document.querySelectorAll('[data-saved-mode]')].find((x) => x.dataset.savedMode === name)?.value || 'single';
+    const r = await act(() => api('/api/suites/run', { method: 'POST', body: { suite: name, mode: selectedMode } }), `${name} run started`);
     if (r) location.hash = `#/story/${encodeURIComponent(r.key)}`;
+  }; });
+  document.querySelectorAll('[data-saved-mode]').forEach((select) => { select.onchange = () => {
+    const note = [...document.querySelectorAll('[data-saved-comparison]')].find((x) => x.dataset.savedComparison === select.dataset.savedMode);
+    if (note) note.innerHTML = comparableRunNote(OV.suiteComparisons?.[select.dataset.savedMode], select.value);
+  }; });
+  document.getElementById('newCollection').onsubmit = async (e) => {
+    e.preventDefault();
+    const name = new FormData(e.currentTarget).get('name').trim();
+    if (await act(() => api(`/api/suites/${encodeURIComponent(name)}`, { method: 'PUT', body: { cases: [] } }), `${name} collection created`)) render();
+  };
+  document.querySelectorAll('[data-rename-suite]').forEach((b) => { b.onclick = async () => {
+    const oldName = b.dataset.renameSuite;
+    const name = prompt('New collection name:', oldName);
+    if (name === null || name.trim() === oldName) return;
+    if (await act(() => api(`/api/suites/${encodeURIComponent(oldName)}`, { method: 'PATCH', body: { name: name.trim() } }), 'Collection renamed')) render();
+  }; });
+  document.querySelectorAll('[data-delete-suite]').forEach((b) => { b.onclick = async () => {
+    const name = b.dataset.deleteSuite;
+    if (!confirm(`Delete collection "${name}"? The spec files and past runs stay available.`)) return;
+    if (await act(() => api(`/api/suites/${encodeURIComponent(name)}`, { method: 'DELETE' }), 'Collection deleted')) render();
   }; });
 }
 
@@ -1316,12 +1343,16 @@ function openProject(id, sub = '') { setProject(id); location.hash = `#/${sub}`;
 // ── Run detail: results, re-run failed, file bugs ───────────────────────────
 function runUsagePanel(runId, summary) {
   const usage = summary.run?.hub?.usage;
-  if (!usage) return '<div class="card"><h2>Token usage</h2><p>Usage unavailable for this run.</p></div>';
+  const sessions = summary.run?.hub?.modelSessions || [];
+  const routes = sessions.length ? `<details><summary>Models used · ${plural(sessions.length, 'session')}</summary><div class="table-scroll"><table>
+    <thead><tr><th>Spec and cases</th><th>Model</th><th>Effort</th><th>Tokens</th></tr></thead>
+    <tbody>${sessions.map(s => `<tr><td>${esc(s.spec)} · ${esc(s.cases.join(', '))}${s.phase === 'visualReview' ? ' · evidence review' : ''}</td><td>${esc(modelName(s.model))}${s.assessment ? `<div>${esc(s.assessment)}</div>` : ''}</td><td>${esc(s.effort || 'Default')}</td><td>${tokenLabel(s.usage)}</td></tr>`).join('')}</tbody></table></div></details>` : '';
+  if (!usage) return `<div class="card"><h2>Token usage</h2><p>Usage unavailable for this run.</p>${routes}</div>`;
   const previous = OV.runs.find((run) => run.id === runId)?.previousUsage;
   return `<div class="card"><h2>Token usage</h2><strong>${tokenLabel(usage)}</strong>
     <p>New input ${usage.input.toLocaleString()} · Cache reads ${usage.cacheRead.toLocaleString()} · Cache writes ${usage.cacheWrite.toLocaleString()} · Output ${usage.output.toLocaleString()}</p>
     ${previous ? `<p>${tokenChange(usage, previous)} versus the <a href="#/run/${encodeURIComponent(previous.id)}">previous matching run</a> (${tokenLabel(previous.usage)}).</p>`
-      : '<p class="muted">No comparable earlier run with recorded usage.</p>'}</div>`;
+      : '<p class="muted">No comparable earlier run with recorded usage.</p>'}${routes}</div>`;
 }
 function renderRun() {
   const v = RUN; const s = v.summary || {};
@@ -1515,7 +1546,8 @@ function renderSetup() {
       <form id="setForm" class="formgrid">
       
       <label class="f">Default target URL<input type="url" name="targetUrl" value="${esc(st.targetUrl)}" placeholder="${esc(s.portalUrl || 'https://your-app.example.com')}"></label>
-      <label class="f">Default run mode<select name="runMode"><option value="efficient" ${st.runMode === 'efficient' ? 'selected' : ''}>One session per test case</option><option value="single" ${!['efficient', 'parallel'].includes(st.runMode) ? 'selected' : ''}>One session per spec (recommended)</option><option value="parallel" ${st.runMode === 'parallel' ? 'selected' : ''}>Parallel — one browser per spec (uses more quota)</option></select></label>
+      <label class="f">Model routing<select name="modelRouting"><option value="smart" ${st.modelRouting === 'smart' ? 'selected' : ''}>Smart · choose by case</option><option value="fixed" ${st.modelRouting === 'fixed' ? 'selected' : ''}>Fixed · use phase settings</option></select><span>Applies to grouped and per-case Hub runs.</span></label>
+      <label class="f">Default run mode<select name="runMode"><option value="efficient" ${st.runMode === 'efficient' ? 'selected' : ''}>One session per test case</option><option value="single" ${!['efficient', 'parallel'].includes(st.runMode) ? 'selected' : ''}>Group cases by spec (recommended)</option><option value="parallel" ${st.runMode === 'parallel' ? 'selected' : ''}>Parallel — one browser per spec (uses more quota)</option></select></label>
       <div><button class="btn">Save</button></div></form>
       <h2 style="margin:18px 0 6px">Model for each step</h2>
       <p class="muted" style="margin:0 0 8px;font-size:12.5px">Choose the model and reasoning effort for each step.</p>

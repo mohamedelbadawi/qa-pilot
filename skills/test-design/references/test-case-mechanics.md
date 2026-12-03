@@ -29,11 +29,11 @@ the dry run; step *content* is judgment, XML/quoting/IDs are the script's proble
   "storyId": 12345,
   "assignee": "qa.engineer@example.com",
   "cases": [
-    { "title": "<Persona> || <Feature> || user checks the page UI",
+    { "title": "<Persona> || <Feature> || empty search results show a message",
       "steps": [
-        { "type": "action",   "text": "Open the design for reference: <DESIGN_URL>" },
-        { "type": "action",   "text": "…standard setup step from the conventions file…" },
-        { "type": "validate", "text": "user checks the stepper/header/content", "expected": "matches the design" }
+        { "type": "action",   "text": "Open Products with the search fixture loaded" },
+        { "type": "action",   "text": "Submit the fixture’s known no-match query" },
+        { "type": "validate", "text": "Inspect the results area", "expected": "Zero product cards are visible and a visible message says no products matched" }
       ] }
   ]
 }
