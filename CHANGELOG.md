@@ -2,6 +2,21 @@
 
 All notable changes to AgenTeX are documented here.
 
+## [0.39.0] — 2026-12-04
+### Added
+- The Hub Suites page supports project-defined test collections. Create, rename, delete, select cases, and run collections without fixed smoke or regression names. Existing saved selections remain usable.
+- A charter-guided exploratory-testing skill now powers Hub platform exploration. Session reports record information, risks, questions, coverage gaps, and only reproduced findings with inspected evidence and an oracle are eligible as defects.
+- Stories can start with a manual brief, use selected Figma, OpenAPI, or Postman references, and save chosen test cases as a named collection. Story history links runs and filed defects to their Jira tickets when available.
+- Project templates customize test cases and bug reports. Bug drafts can also be exported as a local Markdown report.
+- The Hub can discover an undocumented website from the Test runs page. It samples visible areas and main journeys, checks for reproducible defects, and writes a starter `platform-brief.md` with unknowns and next tests. An optional focus keeps the existing targeted exploration flow.
+- The Hub can choose a model and effort for each case group, keep stateful journeys together, and request one advisory review of uncertain visual evidence. Run details show the cases and recorded token usage for each model session.
+### Changed
+- Overview displays the latest five runs. All runs remain available on the Test runs page.
+- Story review asks for decisions that affect a test verdict. Case and UAT drafts specify the starting state, input and observable expected result, and can cover several related requirements in one case.
+### Fixed
+- The Hub now shows an inline exploratory charter form instead of a browser prompt, identifies the skill and model before launch, and links the exploration brief from run results. An older Hub process asks for a restart before starting a run without the skill.
+- Generated specs retain the expected result of a driver check and significant spaces inside test values. An empty validation result identifies the case and step to correct before a file is written.
+
 ## [0.38.1] — 2026-12-02
 ### Fixed
 - Existing specs can be replaced after a stage reset or generation error, with explicit confirmation before replacing manual edits.

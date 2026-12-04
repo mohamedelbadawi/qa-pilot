@@ -9,6 +9,7 @@ quick tour.
 | [Using Claude Code](./using-claude-code.md) | New to Claude Code itself? Start here — typing requests, slash commands, approving actions. |
 | [Getting Started](./getting-started.md) | Install → browser driver → `$agentex:init-test` → permissions → first run. |
 | [Test Execution](./test-execution.md) | The core flow — sequential vs. parallel modes, writing specs (browser, API, DB steps), output layout. |
+| [Exploratory Testing](./hub-workflows.md#ad-hoc-and-exploratory-testing) | Charter-guided Hub exploration, evidence, risk notes, coverage gaps, and follow-up sessions. |
 | [Define Flow](./define-flow.md) | `$agentex:define-flow-command` — build a spec by doing it: each step executed live and asserted before the next is defined; also walks existing specs to clarify them. |
 | [Mobile Testing](./mobile-testing.md) | Native Android/iOS app testing via Appium — sequential vs. parallel modes, capabilities, writing specs. |
 | [API & DB Steps](./api-db-steps.md) | Catalog-only `api:` / `db:` steps inside test scenarios. |
