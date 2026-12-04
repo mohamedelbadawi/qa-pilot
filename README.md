@@ -94,7 +94,7 @@ See [docs/](./docs/) for the full reference on any feature.
 
 ### What you run, and what it uses
 
-13 commands, 18 skills and 3 subagents. Solid arrows: a command runs a skill. Dotted arrows: work handed to a subagent.
+13 commands, 19 skills and 3 subagents. Solid arrows: a command runs a skill. Dotted arrows: work handed to a subagent.
 
 ```mermaid
 flowchart LR
@@ -130,6 +130,7 @@ flowchart LR
     s_azure_integration["azure-integration"]
     s_bug_report_azure["bug-report-azure"]
     s_db_integration["db-integration"]
+    s_exploratory_testing["exploratory-testing"]
     s_extent_report["extent-report"]
     s_optimize_login["optimize-login"]
     s_tracker_ops["tracker-ops"]
@@ -171,6 +172,7 @@ flowchart LR
   s_db_integration["db-integration"]
   s_define_flow["define-flow"]
   s_endpoint_testing["endpoint-testing"]
+  s_exploratory_testing["exploratory-testing"]
   s_extent_report["extent-report"]
   s_mobile_testing["mobile-testing"]
   s_optimize_login["optimize-login"]
@@ -189,6 +191,9 @@ flowchart LR
   s_define_flow --> s_test_execution
   s_endpoint_testing --> s_api_integration
   s_endpoint_testing --> s_swagger_import
+  s_exploratory_testing --> s_browser_driver
+  s_exploratory_testing --> s_endpoint_testing
+  s_exploratory_testing --> s_mobile_testing
   s_mobile_testing --> s_ask_kb
   s_mobile_testing --> s_db_integration
   s_mobile_testing --> s_extent_report
