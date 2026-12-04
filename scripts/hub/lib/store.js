@@ -20,7 +20,7 @@ const STAGE_LABELS = {
   context: 'Context', gaps: 'Gap review', answers: 'Your answers', cases: 'Test cases',
   select: 'Pick & validate', create: 'Create on Jira', spec: 'Spec', run: 'Execute',
 };
-const KEY_RE = /^[A-Z][A-Z0-9_]*-\d+$/;
+const KEY_RE = /^(?:[A-Z][A-Z0-9_]*-\d+|MANUAL-[A-Z0-9_]+)$/;
 const ARTIFACT_RE = /^[a-z][a-z0-9-]*$/;
 
 // Which model and effort each phase uses. Exact model IDs (an alias such as "sonnet" can
@@ -38,6 +38,15 @@ const MODEL_CHOICES = ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5
 const EFFORTS = ['', 'low', 'medium', 'high', 'xhigh', 'max'];
 const MODEL_RE = /^[a-z][a-z0-9.-]{2,59}$/;
 const defaultModels = () => Object.fromEntries(Object.entries(PHASES).map(([k, v]) => [k, { model: v.model, effort: v.effort }]));
+const CASE_LAYOUT_ORDER = ['steps', 'expected'];
+const BUG_LAYOUT_ORDER = ['summary', 'steps', 'expected', 'actual', 'testConfig'];
+function layoutOrder(value, allowed, label) {
+  if (!Array.isArray(value)) return [...allowed];
+  if (value.length !== allowed.length || new Set(value).size !== allowed.length || value.some((name) => !allowed.includes(name))) {
+    const e = new Error(`${label} order must contain each section exactly once`); e.status = 400; throw e;
+  }
+  return [...value];
+}
 
 const DEFAULT_SETTINGS = {
   models: defaultModels(),  // per phase {model, effort}
@@ -46,6 +55,8 @@ const DEFAULT_SETTINGS = {
   targetUrl: '',            // default Target: for generated specs
   environment: '',          // default env: for generated specs
   runMode: 'single',        // 'single' = group adjacent cases by model within a spec; 'efficient' = one session per test case; 'parallel' = full skill
+  testCaseLayout: { title: 'Scenarios', includeCovers: true, includePriority: false, stepsHeading: 'Steps', expectedHeading: 'Expected Result' },
+  bugReportLayout: { includeSummary: true, includeSteps: true, includeExpected: true, includeActual: true, includeTestConfig: true, summaryHeading: 'Summary', stepsHeading: 'Steps', expectedHeading: 'Expected Result', actualHeading: 'Actual Result', testConfigHeading: 'Test Configuration' },
 };
 
 function normalizeKey(key) {
@@ -128,8 +139,28 @@ function createStore(projectRoot) {
       if (typeof patch.targetUrl === 'string') next.targetUrl = patch.targetUrl.trim();
       if (typeof patch.environment === 'string') next.environment = patch.environment.trim();
       if (['efficient', 'single', 'parallel', 'sequential'].includes(patch.runMode)) next.runMode = patch.runMode === 'sequential' ? 'single' : patch.runMode;
+      if (patch.testCaseLayout && typeof patch.testCaseLayout === 'object') next.testCaseLayout = {
+        ...DEFAULT_SETTINGS.testCaseLayout, ...next.testCaseLayout,
+        ...(typeof patch.testCaseLayout.title === 'string' ? { title: patch.testCaseLayout.title.trim().slice(0, 120) } : {}),
+        ...(patch.testCaseLayout.includeCovers !== undefined ? { includeCovers: !!patch.testCaseLayout.includeCovers } : {}),
+        ...(patch.testCaseLayout.includePriority !== undefined ? { includePriority: !!patch.testCaseLayout.includePriority } : {}),
+        ...Object.fromEntries(['stepsHeading', 'expectedHeading'].filter((k) => typeof patch.testCaseLayout[k] === 'string').map((k) => [k, patch.testCaseLayout[k].trim().slice(0, 80)])),
+        ...(patch.testCaseLayout.order !== undefined ? { order: layoutOrder(patch.testCaseLayout.order, CASE_LAYOUT_ORDER, 'test case') } : {}),
+      };
+      if (patch.bugReportLayout && typeof patch.bugReportLayout === 'object') next.bugReportLayout = {
+        ...DEFAULT_SETTINGS.bugReportLayout, ...next.bugReportLayout,
+        ...Object.fromEntries(Object.keys(DEFAULT_SETTINGS.bugReportLayout).filter((k) => patch.bugReportLayout[k] !== undefined).map((k) => [k, !!patch.bugReportLayout[k]])),
+        ...Object.fromEntries(['summaryHeading', 'stepsHeading', 'expectedHeading', 'actualHeading', 'testConfigHeading'].filter((k) => typeof patch.bugReportLayout[k] === 'string').map((k) => [k, patch.bugReportLayout[k].trim().slice(0, 80)])),
+        ...(patch.bugReportLayout.order !== undefined ? { order: layoutOrder(patch.bugReportLayout.order, BUG_LAYOUT_ORDER, 'bug report') } : {}),
+      };
       writeJsonAtomic(path.join(hubDir, 'settings.json'), next);
       return next;
+    },
+
+    validateLayouts(patch) {
+      if (patch.testCaseLayout?.order !== undefined) layoutOrder(patch.testCaseLayout.order, CASE_LAYOUT_ORDER, 'test case');
+      if (patch.bugReportLayout?.order !== undefined) layoutOrder(patch.bugReportLayout.order, BUG_LAYOUT_ORDER, 'bug report');
+      return true;
     },
 
     listStories() {

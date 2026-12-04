@@ -29,6 +29,7 @@ const { friendly } = require('./lib/friendly.js');
 const liveLib = require('./lib/live.js');
 const savedSuites = require('./lib/suites.js');
 const testData = require('./lib/test_data.js');
+const storyHistory = require('./lib/story_history.js');
 
 const HOST = '127.0.0.1';
 const UI_FILE = path.join(__dirname, 'ui', 'index.html');
@@ -222,7 +223,7 @@ function createHub({ projectRoot = null, port = 7380, token = crypto.randomBytes
     return {
       ...st, live: liveView,
       running: c.pipeline.jobs.has(st.key) ? c.pipeline.jobs.get(st.key).stage : null,
-      context: art('context'), gaps: art('gaps'), answers: art('answers'), cases: art('cases'), uat: art('uat'), charter: art('charter'), exploration: art('exploration'),
+      context: art('context'), integrations: art('integrations', []), gaps: art('gaps'), answers: art('answers'), cases: art('cases'), uat: art('uat'), charter: art('charter'), exploration: art('exploration'),
       selection: art('selection'), plan: art('plan'), created: art('created'), logs,
     };
   }
@@ -378,6 +379,9 @@ function createHub({ projectRoot = null, port = 7380, token = crypto.randomBytes
     const c = ctx(seg[2]);
     const r = seg.slice(3); // route inside the project
     const R = (path0, method) => r[0] === path0 && m === method;
+    const rejectManualJira = (key) => {
+      if (key && c.store.getStory(key).manual === true) throw Object.assign(new Error('manual stories do not use Jira'), { status: 409 });
+    };
 
     if (R('overview', 'GET')) return ok(overview(c, {
       includeSuiteComparisons: url.searchParams.get('comparisons') === 'suites',
@@ -403,6 +407,20 @@ function createHub({ projectRoot = null, port = 7380, token = crypto.randomBytes
     if (r[0] === 'tasks' && r[1] && m === 'POST') {
       return ok(tasks.run(c.pid, r[1], setup.setupTaskSteps(r[1], c.root), { cwd: c.root, onDone: () => emit({ type: 'setup', pid: c.pid }) }), 202);
     }
+    if (R('settings', 'POST') && body.preview === true) {
+      c.store.validateLayouts(body);
+      const layout = { ...c.store.settings(), ...body };
+      const { buildSpec } = require('../../skills/story-to-test/scripts/cases_to_spec.js');
+      const { buildStepsAdf } = require('../../skills/test-design/scripts/create-cases.js');
+      const { buildReproAdf } = require('../../skills/bug-report-azure/scripts/create-bug.js');
+      const steps = [{ type: 'action', text: 'Add one item to an empty cart' }, { type: 'validate', text: 'Read cart count', expected: '1 item' }];
+      const testCase = buildSpec({ storyId: 'PREVIEW-1', manual: true, layout: layout.testCaseLayout,
+        cases: [{ title: 'Cart count updates', priority: 'High', covers: ['AC1'], steps }] });
+      const bug = buildReproAdf({ layout: layout.bugReportLayout, summary: 'Cart count stays at zero',
+        steps: [steps[0].text], expected: steps[1].expected, actual: '0 items', testConfig: 'Chrome · QA' });
+      const plain = node => node.text ?? (node.content || []).map(plain).join(node.type === 'paragraph' ? '' : '\n');
+      return ok({ testCase, jiraCase: plain(buildStepsAdf(steps, layout.testCaseLayout)), bugReport: plain(bug) });
+    }
     if (R('settings', 'PUT')) { const s = c.store.saveSettings(body); emit({ type: 'settings', pid: c.pid }); return ok(s); }
     if (R('test-data', 'GET')) return ok(testData.read(c.root));
     if (R('test-data', 'PUT')) return ok(testData.save(c.root, body.scope, body.storyKey, body.fixture));
@@ -422,6 +440,7 @@ function createHub({ projectRoot = null, port = 7380, token = crypto.randomBytes
         return ok({ ...v, retry: savedSuites.retryPlan(c.root, v.summary) });
       }
       if (m === 'POST' && r[2] === 'ad-hoc') return ok(c.pipeline.runCharter({ kind: 'ad-hoc', charter: body.charter, sourceRunId: runId }), 202);
+      if (m === 'POST' && r[2] === 'bugs' && r[3] === 'local') return ok(c.bugs.local(runId), 201);
       if (m === 'POST' && r[2] === 'rerun-failed') {
         const { summary } = c.bugs.view(runId);
         const retry = savedSuites.retryPlan(c.root, summary);
@@ -440,7 +459,26 @@ function createHub({ projectRoot = null, port = 7380, token = crypto.randomBytes
       }
     }
 
+    // Draft cases can become a runnable named collection before Jira creation.
+    if (r[0] === 'stories' && r[1] && r[2] === 'collections' && m === 'POST') {
+      const key = normalizeKey(r[1]);
+      c.store.getStory(key);
+      const name = String(body.name || '').trim();
+      const saved = await c.pipeline.createCollection(key, name, body.cases, { target: body.target, environment: body.environment });
+      emit({ type: 'suites', pid: c.pid });
+      return ok({ name, cases: saved[name] || [] }, 201);
+    }
+
+    if (r[0] === 'stories' && r[1] && r[2] === 'integrations') {
+      const key = normalizeKey(r[1]);
+      c.store.getStory(key);
+      if (r[3] === 'preview' && m === 'POST') return ok(c.pipeline.previewIntegration(key, body.kind, body.content));
+      if (r[3] === 'remove' && m === 'POST') return ok(c.pipeline.removeIntegration(key, body.kind, body.name));
+      if (!r[3] && m === 'PUT') return ok(c.pipeline.saveIntegrations(key, body.integrations));
+    }
+
     if (r[0] === 'stories' && !r[1] && m === 'POST') {
+      if (body.manual === true || body.source === 'manual') return ok(c.pipeline.addManualStory(body), 201);
       const st = c.pipeline.addStory(normalizeKey(body.key));
       if (body.start !== false && st.stages.context.status === 'pending') c.pipeline.context(st.key).catch(() => {});
       return ok(st, 201);
@@ -448,11 +486,27 @@ function createHub({ projectRoot = null, port = 7380, token = crypto.randomBytes
     if (r[0] === 'stories' && r[1]) {
       const key = normalizeKey(r[1]);
       const action = r[2];
+      if (m === 'GET' && action === 'history') {
+        c.store.getStory(key);
+        const history = storyHistory.historyFor(c.root, key, listRuns(c.root), runId => c.bugs.filedByDefect(runId));
+        const drafted = c.store.readArtifact(key, 'cases')?.cases || [];
+        const published = c.store.readArtifact(key, 'created');
+        const tickets = [...(published?.previousTestCases || []), ...(published?.created?.testCases || [])];
+        const ticketByTitle = new Map(tickets.map(ticket => [ticket.title, ticket]));
+        const cases = drafted.map(draft => ({ id: draft.id, name: draft.title, jira: ticketByTitle.get(draft.title)?.id, url: ticketByTitle.get(draft.title)?.url }));
+        const included = new Set(cases.map(c => c.jira).filter(Boolean));
+        for (const ticket of tickets) if (!included.has(ticket.id)) {
+          cases.push({ name: ticket.title, jira: ticket.id, url: ticket.url });
+          included.add(ticket.id);
+        }
+        return ok({ history, cases });
+      }
       if (m === 'GET' && !action) return ok(storyView(c, key));
       c.store.getStory(key);
       if (m !== 'POST' && !(m === 'PUT' && action === 'cases')) return ok({ error: 'method not allowed' }, 405);
       switch (action) {
         case 'context':
+          rejectManualJira(key);
           if (c.pipeline.jobs.has(key)) return ok({ error: `${key} already has a stage running` }, 409);
           c.pipeline.context(key).catch(() => {});
           return ok({ started: 'context' }, 202);
@@ -460,8 +514,8 @@ function createHub({ projectRoot = null, port = 7380, token = crypto.randomBytes
         case 'answers': return ok(c.pipeline.saveAnswers(key, body.answers));
         case 'cases': return m === 'PUT' ? ok(c.pipeline.updateCase(key, r[3], body)) : ok(c.pipeline.cases(key), 202);
         case 'uat': return r[3] === 'add' ? ok(c.pipeline.addUatCase(key, body.id)) : ok(c.pipeline.uat(key), 202);
-        case 'validate': return ok(await c.pipeline.validate(key, body));
-        case 'create': return ok(await c.pipeline.create(key, body));
+        case 'validate': if (c.store.getStory(key).manual && body.documentOnly !== true) throw Object.assign(new Error('manual stories must be saved without Jira'), { status: 409 }); return ok(await c.pipeline.validate(key, body));
+        case 'create': rejectManualJira(key); return ok(await c.pipeline.create(key, body));
         case 'retry-case-link': return ok(await c.pipeline.retryCaseLink(key, body));
         case 'spec': return ok(c.pipeline.spec(key, body));
         case 'run': return ok(c.pipeline.run(key, body), 202);

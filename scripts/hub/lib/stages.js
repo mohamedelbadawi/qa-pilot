@@ -29,6 +29,8 @@ const { routeSpec } = require('./model_routing.js');
 const { reviewInput } = require('./visual_review.js');
 const savedSuites = require('./suites.js');
 const testData = require('./test_data.js');
+const integrations = require('./integrations.js');
+const { ownerFromSpec } = require('./story_history.js');
 
 const PLUGIN_ROOT = path.resolve(__dirname, '..', '..', '..');
 const SCRIPTS = {
@@ -157,6 +159,9 @@ function hashOf(obj) { return crypto.createHash('sha256').update(JSON.stringify(
 function createPipeline({ store, emit = () => {}, claudeBin = 'claude', spawn, env = process.env, fetch, prepare = prepareRun, browser = realBrowser } = {}) {
   const root = store.projectRoot;
   const jobs = new Map(); // key → { stage, child, startedAt }
+  const integrationDrafts = new Map();
+  const integrationDraftLimit = 100;
+  const integrationDraftTtlMs = 10 * 60 * 1000;
   const jiraWrites = new Set();
 
   const log = (key, stage, line) => {
@@ -381,10 +386,68 @@ function createPipeline({ store, emit = () => {}, claudeBin = 'claude', spawn, e
     jobs,
     integrationEntries: () => integrationEntries(root),
 
+    previewIntegration(key, kind, content) {
+      requireDone(key, 'context');
+      for (const [id, draft] of integrationDrafts) if (draft.expiresAt < Date.now()) integrationDrafts.delete(id);
+      if (integrationDrafts.size >= integrationDraftLimit) throw httpError(429, 'too many pending integration previews; attach or wait for them to expire');
+      const preview = integrations.preview(kind, content);
+      const previewId = crypto.randomBytes(12).toString('hex');
+      integrationDrafts.set(previewId, { key, kind, preview, expiresAt: Date.now() + integrationDraftTtlMs });
+      return { ...preview, previewId };
+    },
+
+    saveIntegrations(key, selections) {
+      requireDone(key, 'context');
+      if (!Array.isArray(selections)) throw httpError(400, 'integrations must be a list');
+      if (jobs.has(key)) throw httpError(409, `${key} has a stage running`);
+      const attached = selections.map((selection) => {
+        const draft = integrationDrafts.get(String(selection.previewId));
+        if (!draft || draft.key !== key || draft.expiresAt < Date.now()) throw httpError(400, 'integration preview is missing or expired; upload it again');
+        const kind = draft.kind;
+        const preview = draft.preview;
+        return integrations.save(kind, preview, selection.selected);
+      });
+      const existing = store.readArtifact(key, 'integrations', []);
+      const merged = [...existing];
+      for (const entry of attached) {
+        const index = merged.findIndex((candidate) => candidate.kind === entry.kind && candidate.name === entry.name);
+        if (index < 0) merged.push(entry); else merged[index] = entry;
+      }
+      store.writeArtifact(key, 'integrations', merged);
+      for (const selection of selections) integrationDrafts.delete(String(selection.previewId));
+      changed(key);
+      return merged;
+    },
+
+    removeIntegration(key, kind, name) {
+      requireDone(key, 'context');
+      if (jobs.has(key)) throw httpError(409, `${key} has a stage running`);
+      const current = store.readArtifact(key, 'integrations', []);
+      const filtered = current.filter((entry) => !(entry.kind === kind && entry.name === name));
+      store.writeArtifact(key, 'integrations', filtered);
+      changed(key);
+      return filtered;
+    },
+
     addStory(key) {
       const st = store.createStory(key);
       changed(st.key);
       return st;
+    },
+
+    addManualStory({ key, title, description = '', acceptanceCriteria = [] } = {}) {
+      if (typeof title !== 'string' || !title.trim()) throw httpError(400, 'enter a story title');
+      if (typeof description !== 'string' || !description.trim()) throw httpError(400, 'enter a story description');
+      const normalized = String(key || `MANUAL-${crypto.randomBytes(6).toString('hex')}`).trim().toUpperCase();
+      if (!/^MANUAL-[A-Z0-9_]+$/.test(normalized)) throw httpError(400, 'manual story keys must look like MANUAL-checkout');
+      if (store.hasStory(normalized)) throw httpError(409, `story ${normalized} is already tracked in the hub`);
+      const st = store.createStory(normalized, { title: title.trim().slice(0, 250), manual: true });
+      const criteria = Array.isArray(acceptanceCriteria) ? acceptanceCriteria.map(String).map((item) => item.trim()).filter(Boolean) : [];
+      const context = { ok: true, source: 'manual', story: { id: normalized, title: st.title, description: String(description).trim().slice(0, 12000), acceptanceCriteria: criteria, links: [], attachments: [] }, epic: null, linkedIssues: [], subtasks: [] };
+      store.writeArtifact(normalized, 'context', context);
+      store.setStage(normalized, 'context', { status: 'done', source: 'manual' });
+      changed(normalized);
+      return store.getStory(normalized);
     },
 
     cancel(key) {
@@ -464,10 +527,12 @@ function createPipeline({ store, emit = () => {}, claudeBin = 'claude', spawn, e
       const context = store.readArtifact(key, 'context');
       const gaps = store.readArtifact(key, 'gaps');
       const answers = store.readArtifact(key, 'answers', []);
+      const selectedIntegrations = integrations.contextForPrompt(store.readArtifact(key, 'integrations', []));
       const brief = prompts.designBrief({ context, gaps, answers, story: key,
         conventions: readText(path.join(root, '.agentex', 'test-template.md')),
         integration: integrationEntries(root),
         testData: testData.forStory(root, key),
+        selectedIntegrations,
       });
       begin(key, 'cases');
       store.writeArtifact(key, 'design-brief', brief);
@@ -600,7 +665,7 @@ function createPipeline({ store, emit = () => {}, claudeBin = 'claude', spawn, e
       }
 
       const spec = {
-        storyId: key,
+        storyId: key, layout: store.settings().testCaseLayout,
         ...(assignee ? { assignee } : {}),
         ...(assigneeAccountId ? { assigneeAccountId } : {}),
         ...(unassigned === true ? { unassigned: true } : {}),
@@ -743,14 +808,17 @@ function createPipeline({ store, emit = () => {}, claudeBin = 'claude', spawn, e
       const context = store.readArtifact(key, 'context') || {};
       const gaps = store.readArtifact(key, 'gaps') || {};
       const answers = store.readArtifact(key, 'answers', []);
+      const selectedIntegrations = integrations.contextForPrompt(store.readArtifact(key, 'integrations', []));
       const sel = store.readArtifact(key, 'selection');
       const doc = store.readArtifact(key, 'cases');
       const chosen = doc.cases.filter((x) => sel.ids.includes(x.id));
       store.writeArtifact(key, 'spec-input', {
-        storyId: key, storyTitle: st.title, storyUrl: st.url, epic: st.epic,
+        storyId: key, storyKey: key, storyTitle: st.title, storyUrl: st.url, manual: st.manual === true, epic: st.epic,
         acceptanceCriteria: gaps.acceptanceCriteria || [],
         clarifications: answers.filter((a) => !a.skipped).map((a) => ({ question: a.question, answer: a.answer })),
-        cases: chosen.map((x) => ({ title: x.title, covers: x.covers, steps: x.steps })),
+        layout: settings.testCaseLayout,
+        cases: chosen.map((x) => ({ title: x.title, priority: x.priority, covers: x.covers, steps: x.steps })),
+        selectedIntegrations,
       });
       const t = (target || settings.targetUrl || '').trim();
       const e = (environment || settings.environment || '').trim();
@@ -777,6 +845,50 @@ function createPipeline({ store, emit = () => {}, claudeBin = 'claude', spawn, e
       log(key, 'spec', `✔ wrote ${r.out.spec} (${r.out.scenarios} scenarios, ${r.out.linkedToJira} linked to Jira)`);
       changed(key);
       return r.out;
+    },
+
+    // Turn draft cases into a normal spec before saving a named collection.
+    // This keeps collections runnable even when the story has never reached the
+    // Jira creation stage (document-only is an intentional path).
+    async createCollection(key, name, selected, options = {}) {
+      requireDone(key, 'cases');
+      savedSuites.validateName(root, String(name || '').trim());
+      const doc = store.readArtifact(key, 'cases') || { cases: [] };
+      if (!Array.isArray(selected) || !selected.length) throw httpError(400, 'pick at least one test case');
+      const ids = selected.map(Number);
+      if (ids.some(id => !doc.cases.some(c => c.id === id))) throw httpError(409, 'the selected cases have changed');
+      const chosen = doc.cases.filter((c) => ids.includes(c.id));
+      if (!chosen.length) throw httpError(400, 'pick at least one test case');
+      const canonical = savedSuites.catalog(root).filter((row) => row.spec === `test/${key}/${key}.md`);
+      const { conditionOf } = require(SCRIPTS.casesToSpec);
+      const condition = title => conditionOf(title).trim().toLowerCase();
+      const canonicalRows = chosen.map((item) => canonical.filter((row) => condition(row.name) === condition(item.title)));
+      if (canonicalRows.length === chosen.length && canonicalRows.every((matches) => matches.length === 1)) {
+        return savedSuites.save(root, name, canonicalRows.map((matches) => matches[0].id));
+      }
+      const collectionKey = `COLLECTION-${crypto.randomUUID()}`;
+      const st = store.getStory(key);
+      const gaps = store.readArtifact(key, 'gaps') || {};
+      const answers = store.readArtifact(key, 'answers', []);
+      const input = path.join(store.hubDir, 'collections', `${collectionKey}.json`);
+      writeJsonAtomic(input, { storyId: key, storyKey: key, manual: !!st.manual, layout: store.settings().testCaseLayout, storyTitle: st.title, storyUrl: st.url, epic: st.epic,
+        acceptanceCriteria: gaps.acceptanceCriteria || [],
+        clarifications: answers.filter((a) => !a.skipped).map((a) => ({ question: a.question, answer: a.answer })),
+        cases: chosen.map((c) => ({ title: c.title, covers: c.covers, priority: c.priority, steps: c.steps })) });
+      const out = path.join('test', collectionKey, `${collectionKey}.md`);
+      const args = ['--cases', path.relative(root, input), '--out', out];
+      const settings = store.settings();
+      const target = options.target || settings.targetUrl;
+      const environment = options.environment || settings.environment;
+      if (target) args.push('--target', target);
+      if (environment) args.push('--env', environment);
+      const createdFile = store.artifactPath(key, 'created');
+      if (fs.existsSync(createdFile)) args.push('--created', createdFile);
+      const generated = require(SCRIPTS.casesToSpec).run(args, { cwd: root });
+      if (!generated.out.ok) throw httpError(409, generated.out.error.message);
+      const selectedRows = savedSuites.catalog(root).filter((row) => row.spec === generated.out.spec);
+      if (!selectedRows.length) throw httpError(409, 'the generated spec contains no runnable scenarios');
+      return savedSuites.save(root, name, selectedRows.map((row) => row.id));
     },
 
     // ── 8. execute (Claude + test-execution) ───────────────────────────────
@@ -830,7 +942,9 @@ function createPipeline({ store, emit = () => {}, claudeBin = 'claude', spawn, e
         const { header, blocks, stateful } = live.scenarioBlocks(content || '');
         return { spec, header, stateful, steps: blocks.length ? blocks.filter((b) => !cases || cases.includes(b.n)).map((b) => b.text) : content };
       });
-      const hub = { suite, mode: runMode, scope: comparisonScope(scope, runMode, settings),
+      const owners = Object.fromEntries(scope.specs.map(({ spec, content }) => [spec, key || ownerFromSpec(content)]).filter(([, owner]) => owner));
+      const tickets = Object.fromEntries(rows.filter(row => row.jira).map(row => [row.id, row.jira]));
+      const hub = { suite, mode: runMode, storyKey: key, owners, tickets, scope: comparisonScope(scope, runMode, settings),
         workload: hashOf({ workload, environment: scope.environment, target: settings.targetUrl || scope.portalUrl }), sourceRunId };
       store.writeArtifact(jobKey, 'live', { startedAt: new Date(startedAt).toISOString(), suite, specs: specFiles, rows,
         runDir: prep ? prep.runDir : null, sourceRunId, retryCases });
@@ -1021,15 +1135,15 @@ function writeRunArtifacts(root, { prep, specFiles, title, settings, cases, site
   const count = (st) => cases.filter((c) => c.status === st).length;
   const defects = [];
   let id = 0;
-  for (const d of siteWide) defects.push({ id: ++id, title: d.title, severity: d.severity, scenario: 'site-wide', steps: d.steps || [], expected: d.expected || '', actual: d.actual || '', evidence: (d.evidence || []).map(rel) });
-  for (const c of cases) for (const d of c.defects || []) defects.push({ id: ++id, title: d.title, severity: d.severity, scenario: `${c.n}. ${c.name}`, spec: c.spec, steps: d.steps || [], expected: d.expected || '', actual: d.actual || '', evidence: (d.evidence || []).map(rel) });
+  for (const d of siteWide) defects.push({ id: ++id, title: d.title, severity: d.severity, scenario: 'site-wide', ...(hub?.storyKey ? { storyKey: hub.storyKey } : {}), steps: d.steps || [], expected: d.expected || '', actual: d.actual || '', evidence: (d.evidence || []).map(rel) });
+  for (const c of cases) for (const d of c.defects || []) defects.push({ id: ++id, title: d.title, severity: d.severity, scenario: `${c.n}. ${c.name}`, spec: c.spec, ...(hub?.storyKey ? { storyKey: hub.storyKey } : {}), steps: d.steps || [], expected: d.expected || '', actual: d.actual || '', evidence: (d.evidence || []).map(rel) });
   const summary = {
     schemaVersion: 2,
     title: title || `${specFiles.map((f) => path.basename(f, '.md')).join(', ')} — ${new Date(t0).toISOString().slice(0, 10)}`,
     date: new Date(t0).toISOString().slice(0, 10),
     run: { startedAt: new Date(t0).toISOString(), endedAt: new Date().toISOString(), durationMs: Date.now() - t0, mode: 'sequential', environment: prep.environment || '', targetUrl: settings.targetUrl || prep.portalUrl || '', loginMode: prep.loginMode, sessions: [{ session: prep.session, spec: specFiles.join(', '), label: 'run' }], ...(hub ? { hub } : {}) },
     summary: { total, passed: count('passed'), failed: count('failed'), blocked: count('blocked'), naDescoped: 0, notRun: total - cases.filter((c) => c.status !== 'notrun').length, warnings: count('warning'), flaky: count('flaky') },
-    testCases: cases.map((c) => ({ name: `${c.n}. ${c.name}`, spec: c.spec, ...(c.spec ? { scenarioId: `${c.spec}#${c.n}` } : {}), note: c.note, ...(c.visualReview ? { visualReview: c.visualReview } : {}), status: c.status === 'notrun' ? 'notrun' : c.status, durationMs: c.durationMs, session: prep.session,
+    testCases: cases.map((c) => ({ name: `${c.n}. ${c.name}`, spec: c.spec, ...(hub?.storyKey ? { storyKey: hub.storyKey } : {}), ...(c.spec ? { scenarioId: `${c.spec}#${c.n}` } : {}), note: c.note, ...(c.visualReview ? { visualReview: c.visualReview } : {}), status: c.status === 'notrun' ? 'notrun' : c.status, durationMs: c.durationMs, session: prep.session,
       screenshots: c.screenshots.map((p) => ({ path: rel(p), caption: path.basename(p) })),
       steps: c.steps.length ? c.steps.map((x) => ({ desc: String(x.desc || ''), status: String(x.status || c.status), note: String(x.note || '') })) : [{ desc: c.name, status: c.status, note: c.note }] })),
     defects,
@@ -1160,8 +1274,10 @@ function listRuns(root) {
       environment: s && s.run ? s.run.environment : null,
       hub: s?.run?.hub || null,
       summary: s ? s.summary : null,
-      defects: s && Array.isArray(s.defects) ? s.defects.map((d) => ({ id: d.id, title: d.title, severity: d.severity, scenario: d.scenario })) : [],
-      cases: s && Array.isArray(s.testCases) ? s.testCases.map((t) => ({ name: t.name, spec: t.spec || null, status: t.status })) : [],
+      defects: (s?.defects || []).map(d => ({ id: d.id, title: d.title, severity: d.severity, scenario: d.scenario, spec: d.spec || null, storyKey: d.storyKey || s.run?.hub?.owners?.[d.spec] })),
+      cases: (s?.testCases || []).map(t => ({ name: t.name, spec: t.spec || null, status: t.status,
+        jira: s.run?.hub?.tickets?.[t.scenarioId] || t.jira || null,
+        storyKey: t.storyKey || s.run?.hub?.owners?.[t.spec] || null })),
       report: has('extent-report.html') ? `${dir}/extent-report.html` : null,
       markdown: has('report.md') ? `${dir}/report.md` : null,
     };
