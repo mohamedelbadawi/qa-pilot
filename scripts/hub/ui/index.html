@@ -267,6 +267,8 @@ let STORY_HISTORY = null;
 let JIRA_CHOICES = null;     // project-scoped create choices
 let view = { name: 'overview' };
 let selStage = null;         // selected stage tab on the story page
+const RUNS_PER_PAGE = 10;
+let runsPage = 1;
 const draft = { answers: {}, pick: null, caseView: 'cases', jira: {}, spec: null };
 const defaultExploreCharter = '';
 let exploreDraft = { pid: null, charter: defaultExploreCharter };
@@ -369,7 +371,7 @@ function route() {
 window.addEventListener('hashchange', route);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
 
-function setProject(id) { showAllSetup = false; SETUP = null; MOBILE_CHECK = null; JIRA_TEST = null; JIRA_CHOICES = null; PID = id; localStorage.setItem('qaPilotProject', id); OV = null; STORY = null; searchResults = null; }
+function setProject(id) { showAllSetup = false; SETUP = null; MOBILE_CHECK = null; JIRA_TEST = null; JIRA_CHOICES = null; PID = id; runsPage = 1; localStorage.setItem('qaPilotProject', id); OV = null; STORY = null; searchResults = null; }
 async function refresh() {
   if (refreshing) { refreshAgain = true; return; }
   refreshing = true;
@@ -1177,8 +1179,35 @@ function flakyList(runs) {
   if (!unstable.length) return '<p class="muted">No scenario has flipped between pass and fail recently.</p>';
   return `<table><tbody>${unstable.map((x) => `<tr><td>${esc(x.name)}<div class="mono muted" style="font-size:11px">${esc(x.spec || '')}</div></td><td>${x.results.slice(0, 10).map((s) => `<span class="pill ${s === 'passed' ? 'done' : s === 'failed' ? 'failed' : 'warn'}" style="padding:0 6px">${s === 'passed' ? '✓' : s === 'failed' ? '✗' : '~'}</span>`).join(' ')}</td></tr>`).join('')}</tbody></table>`;
 }
+function runsPageCount(runCount) {
+  return Math.max(1, Math.ceil(runCount / RUNS_PER_PAGE));
+}
+function runsPager(runCount, page, pageCount) {
+  if (runCount <= RUNS_PER_PAGE) return '';
+  const first = (page - 1) * RUNS_PER_PAGE + 1;
+  const last = Math.min(page * RUNS_PER_PAGE, runCount);
+  const previousDisabled = page === 1 ? 'disabled' : '';
+  const nextDisabled = page === pageCount ? 'disabled' : '';
+  return `<nav class="row spread" aria-label="Test run pages" style="margin-top:14px">
+    <span class="muted">Showing ${first}–${last} of ${runCount} runs</span>
+    <span class="row">
+      <button class="btn small" data-runs-page="${page - 1}" ${previousDisabled}>Previous</button>
+      <span class="muted" aria-live="polite">Page ${page} of ${pageCount}</span>
+      <button class="btn small" data-runs-page="${page + 1}" ${nextDisabled}>Next</button>
+    </span>
+  </nav>`;
+}
+function wireRunsPagination() {
+  document.querySelectorAll('[data-runs-page]').forEach((button) => {
+    button.onclick = () => { runsPage = Number(button.dataset.runsPage); render(); };
+  });
+}
 function renderRuns() {
   const all = OV.runs;
+  const pageCount = runsPageCount(all.length);
+  runsPage = Math.min(runsPage, pageCount);
+  const pageStart = (runsPage - 1) * RUNS_PER_PAGE;
+  const pageRuns = all.slice(pageStart, pageStart + RUNS_PER_PAGE);
   const by = all.reduce((a, r) => { const s = r.summary || {}; a.p += s.passed || 0; a.f += s.failed || 0; a.b += s.blocked || 0; a.d += r.defects.length; return a; }, { p: 0, f: 0, b: 0, d: 0 });
   if (exploreDraft.pid !== PID) exploreDraft = { pid: PID, charter: defaultExploreCharter };
   const editing = document.activeElement?.id === 'exploreCharter';
@@ -1192,7 +1221,8 @@ function renderRuns() {
     <div class="grid kpis"><div class="card kpi"><div class="v">${all.length}</div><div class="l">Runs</div></div><div class="card kpi"><div class="v" style="color:var(--ok)">${by.p}</div><div class="l">Scenarios passed</div></div>
     <div class="card kpi"><div class="v" style="color:var(--bad)">${by.f}</div><div class="l">Failed</div></div><div class="card kpi"><div class="v" style="color:var(--warn)">${by.b}</div><div class="l">Blocked</div></div><div class="card kpi"><div class="v">${by.d}</div><div class="l">Defects</div></div></div>
     <div class="split" style="margin-bottom:14px"><div class="card"><h2>Pass rate · last runs</h2>${trendChart(all)}</div><div class="card"><h2>Unstable scenarios</h2>${flakyList(all)}</div></div>
-    <div class="card">${runsTable(all)}</div>`;
+    <div class="card">${runsTable(pageRuns)}${runsPager(all.length, runsPage, pageCount)}</div>`;
+  wireRunsPagination();
   const form = document.getElementById('exploreForm');
   if (!form) return;
   const field = document.getElementById('exploreCharter');
