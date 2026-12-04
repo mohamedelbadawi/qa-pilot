@@ -147,7 +147,7 @@ function createBugs({ store, emit = () => {}, claudeBin, spawn, env, fetch, find
         defects: (summary.defects || []).map((d, i) => ({ ...d, key: String(d.id != null ? d.id : i + 1), evidence: evidenceFor(runDir, d), testCaseKey: live.testCaseKeyFor(root, summary, d) })),
         scenarios: live.buildLive({ L: { rows: runRows(summary), startedAt: summary.run?.startedAt }, summary, filed: filedByDefect(runId), finished: true, runDir: `executions/${runId}`, shots: live.screenshotsIn(root, `executions/${runId}`) }),
         parentGuess: guessParent(runId, summary),
-        defaults: { assignedTo: (cfg.jira && cfg.jira.assignee) || '', linkType: (cfg.jira && cfg.jira.bugLinkType) || '', developers: (cfg.jira && cfg.jira.developers) || {} },
+        defaults: { assignedTo: (cfg.jira && cfg.jira.assignee) || '', linkType: (cfg.jira && cfg.jira.bugLinkType) || '', developers: (cfg.jira && cfg.jira.developers) || {}, layout: store.settings().bugReportLayout },
         ...st,
         running: running.has(runId),
         ...(st.status === 'failed' && st.error ? (() => { const f = require('./friendly.js').friendly(st.error); return { errorPlain: f.message, ...(f.fix ? { errorFix: f.fix } : {}) }; })() : {}),
@@ -169,7 +169,7 @@ function createBugs({ store, emit = () => {}, claudeBin, spawn, env, fetch, find
         `<defects>\n${JSON.stringify(picked.map((d) => ({ defectId: d.key, title: d.title, severity: d.severity, scenario: d.scenario, steps: d.steps, expected: d.expected, actual: d.actual, evidence: d.evidence })), null, 2)}\n</defects>`,
         `<run>\n${JSON.stringify({ title: v.summary.title, environment: v.summary.run && v.summary.run.environment, targetUrl: v.summary.run && v.summary.run.targetUrl })}\n</run>`,
         'Write one bug per defect. Keep the run\'s own severity unless the evidence clearly says otherwise; set priority from impact.',
-        'attachments: copy paths ONLY from that defect\'s "evidence" list; an empty list is fine.',
+        `attachments: copy paths ONLY from that defect's "evidence" list; an empty list is fine. Preserve all observed reproduction steps and expected and actual outcomes.`,
       ].join('\n');
       const { child, done } = runClaude(
         { prompt, jsonSchema: BUGS_SCHEMA, tools: '', ...store.modelFor('bugs'), maxBudgetUsd: settings.maxBudgetUsd },
@@ -194,6 +194,32 @@ function createBugs({ store, emit = () => {}, claudeBin, spawn, env, fetch, find
         save(runId, { status: 'drafted', drafts, promptChars: prompt.length, usage: r.usage || null });
       });
       return { started: 'draft' };
+    },
+
+    local(runId) {
+      dirFor(runId);
+      const st = readJson(stateFile(runId), {});
+      const drafts = (st.drafts || []).filter((d) => d.include !== false);
+      if (!drafts.length) throw err(409, 'draft bugs first');
+      const file = path.join(root, 'executions', runId, 'local-bugs.md');
+      const layout = store.settings().bugReportLayout;
+      const heading = (name, fallback) => layout[`${name}Heading`] || fallback;
+      const lines = drafts.flatMap((d, i) => [
+        `## ${i + 1}. ${d.title}`,
+        ...((layout.order || ['summary', 'steps', 'expected', 'actual', 'testConfig']).flatMap((section) => {
+          if (section === 'summary' && layout.includeSummary) return [`\n### ${heading('summary', 'Summary')}\n${d.summary}`];
+          if (section === 'steps' && layout.includeSteps) return [`\n### ${heading('steps', 'Steps to reproduce')}`, ...(d.steps || []).map((s, n) => `${n + 1}. ${s}`)];
+          if (section === 'expected' && layout.includeExpected) return [`\n### ${heading('expected', 'Expected Result')}\n${d.expected}`];
+          if (section === 'actual' && layout.includeActual) return [`\n### ${heading('actual', 'Actual Result')}\n${d.actual}`];
+          if (section === 'testConfig' && layout.includeTestConfig) return [`\n### ${heading('testConfig', 'Test Configuration')}\n${d.testConfig || 'Not recorded'}`];
+          return [];
+        })),
+        ...(d.attachments?.length ? ['\n### Evidence', ...d.attachments.map((file) => `- ${file}`)] : []), '',
+      ]);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, `${lines.join('\n')}\n`);
+      save(runId, { localReport: path.relative(root, file).split(path.sep).join('/') });
+      return { file: path.relative(root, file).split(path.sep).join('/'), count: drafts.length };
     },
 
     updateDraft(runId, n, patch) {
@@ -230,6 +256,7 @@ function createBugs({ store, emit = () => {}, claudeBin, spawn, env, fetch, find
           // Absolute paths: create-bug.js opens attachments relative to the process folder,
           // and the hub's process does not run inside the project.
           testConfig: d.testConfig, timestamp: new Date().toLocaleString(), attachments: d.attachments.map((a) => path.join(root, a)),
+          layout: store.settings().bugReportLayout,
           ...(d.linkType ? { linkType: d.linkType } : {}),
           ...(d.testCaseId ? { testCaseId: d.testCaseId } : {}),
         };

@@ -13,7 +13,7 @@ Open it with `/hub` in Claude Code, from a terminal (`node <plugin>/scripts/hub/
 | **Projects** | See every QA project on this computer; **create a new one** (folder, git, starter files) or add an existing folder. Sign in to Claude with your plan, test the connection, update QA Pilot, add a desktop launcher. |
 | **Setup** (per project) | Step by step: create project files · project settings (app URL, Jira site and project, link types) · **secrets** typed into a write-only form that saves to `.env` and only ever shows "set" · **Test Jira connection** · install the test browser · apply recommended Claude Code permissions · model settings · migrate after an update. |
 | **Stories** | Search Jira, add a story, and take it through Context → Gap review → Your answers → Test cases → Pick & validate → Create on Jira → Spec → Execute, with live logs and token usage. |
-| **Test runs** | Pass-rate trend, unstable (flip-flopping) scenarios, every run with its report. Open a run to **re-run only its failures** or **file its defects on Jira**: Claude drafts the bugs, you edit them, a dry run shows the exact writes, and nothing is filed before **Approve and file**. |
+| **Test runs** | Pass-rate trend, unstable (flip-flopping) scenarios, and every run report. **Explore platform** runs a charter-guided session using the [exploratory-testing skill](./skills/exploratory-testing/SKILL.md). Open a run to **re-run only its failures** or **file its defects on Jira**: Claude drafts the bugs, you edit them, a dry run shows the exact writes, and nothing is filed before **Approve and file**. |
 | **Suites** | Run any `test/` folder with one click. |
 
 While a run goes, the **Execute** step lists every test case of the spec — waiting, running, then passed / failed / blocked with a one-line note, its Jira key and duration — and the defects found hang under the test case that found them. Filing a defect on Jira also links the bug to that test case's issue.
@@ -42,7 +42,7 @@ Needs a `jira` block in `config/project.json` and `JIRA_EMAIL` + `JIRA_API_TOKEN
 
 **Agentic QA for Claude Code — an agent plans, runs, and reports your tests so you don't click through them by hand.**
 
-[![Version](https://img.shields.io/badge/version-0.38.1-blue.svg)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.39.0-blue.svg)](./CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](./LICENSE)
 [![Claude Code Plugin](https://img.shields.io/badge/Claude%20Code-Plugin-8A2BE2.svg)](https://docs.anthropic.com/en/docs/claude-code)
 [![Playwright](https://img.shields.io/badge/Playwright-CLI-2EAD33.svg?logo=playwright&logoColor=white)](https://www.npmjs.com/package/@playwright/cli)
@@ -94,7 +94,7 @@ See [docs/](./docs/) for the full reference on any feature.
 
 ### What you run, and what it uses
 
-13 commands, 18 skills and 3 subagents. Solid arrows: a command runs a skill. Dotted arrows: work handed to a subagent.
+13 commands, 19 skills and 3 subagents. Solid arrows: a command runs a skill. Dotted arrows: work handed to a subagent.
 
 ```mermaid
 flowchart LR
@@ -130,6 +130,7 @@ flowchart LR
     s_azure_integration["azure-integration"]
     s_bug_report_azure["bug-report-azure"]
     s_db_integration["db-integration"]
+    s_exploratory_testing["exploratory-testing"]
     s_extent_report["extent-report"]
     s_optimize_login["optimize-login"]
     s_tracker_ops["tracker-ops"]
@@ -171,6 +172,7 @@ flowchart LR
   s_db_integration["db-integration"]
   s_define_flow["define-flow"]
   s_endpoint_testing["endpoint-testing"]
+  s_exploratory_testing["exploratory-testing"]
   s_extent_report["extent-report"]
   s_mobile_testing["mobile-testing"]
   s_optimize_login["optimize-login"]
@@ -189,6 +191,9 @@ flowchart LR
   s_define_flow --> s_test_execution
   s_endpoint_testing --> s_api_integration
   s_endpoint_testing --> s_swagger_import
+  s_exploratory_testing --> s_browser_driver
+  s_exploratory_testing --> s_endpoint_testing
+  s_exploratory_testing --> s_mobile_testing
   s_mobile_testing --> s_ask_kb
   s_mobile_testing --> s_db_integration
   s_mobile_testing --> s_extent_report
