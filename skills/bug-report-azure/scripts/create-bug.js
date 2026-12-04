@@ -93,7 +93,7 @@ function structuralCheck(file) {
 // ReproSteps HTML mirroring the template (timestamp+summary / steps / expected /
 // actual + embedded screenshots / test config). Travels as a request BODY — no
 // command-line length limit applies.
-function buildReproHtml(spec, uploaded) {
+function defaultReproHtml(spec, uploaded) {
   const ts = spec.timestamp || '';
   const stepsLi = spec.steps.map((s) => `<li>${esc(s)}</li>`).join('');
   const imgs = uploaded.map((u) => `<div><img src="${u.url}" alt="${esc(u.name)}"></div>`).join('');
@@ -124,6 +124,25 @@ function buildReproHtml(spec, uploaded) {
   ].join('');
 }
 
+function buildReproHtml(spec, uploaded) {
+  if (!spec.layout) return defaultReproHtml(spec, uploaded);
+  const layout = spec.layout;
+  const heading = (key, fallback) => esc(layout[`${key}Heading`] || fallback);
+  const enabled = (key) => layout[`include${key[0].toUpperCase()}${key.slice(1)}`] !== false;
+  const ts = spec.timestamp || '';
+  const stepsLi = spec.steps.map((s) => `<li>${esc(s)}</li>`).join('');
+  const imgs = uploaded.map((u) => `<div><img src="${u.url}" alt="${esc(u.name)}"></div>`).join('');
+  const bodySections = (layout.order || ['summary', 'steps', 'expected', 'actual', 'testConfig']).map((section) => {
+    if (section === 'summary' && enabled('summary')) return `<div><b>${heading('summary', 'Summary')}:</b> ${esc(spec.summary)}</div>`;
+    if (section === 'steps' && enabled('steps')) return `<div><b>${heading('steps', 'Steps')}:</b><ol>${stepsLi}</ol></div>`;
+    if (section === 'expected' && enabled('expected')) return `<div><u>${heading('expected', 'Expected Result')}</u><br>${esc(spec.expected)}</div>`;
+    if (section === 'actual' && enabled('actual')) return `<div><u>${heading('actual', 'Actual Result')}</u><br>${esc(spec.actual)}</div>`;
+    if (section === 'testConfig' && enabled('testConfig')) return `<div><b>${heading('testConfig', 'Test Configuration')}:</b> ${esc(spec.testConfig || 'Windows 11 / Chrome')}</div>`;
+    return '';
+  }).filter(Boolean).join('<br>');
+  return [ts ? `<b>${esc(ts)}</b>` : '', bodySections, imgs].filter(Boolean).join('<br>');
+}
+
 const REQUIRED = ['title', 'severity', 'priority', 'parentStoryId', 'assignedTo', 'summary', 'steps', 'expected', 'actual'];
 const PARENT_LINK = 'System.LinkTypes.Hierarchy-Reverse'; // the ONLY link this script creates
 
@@ -141,17 +160,19 @@ const PARENT_LINK = 'System.LinkTypes.Hierarchy-Reverse'; // the ONLY link this 
 
 // Structured repro -> ADF (heading/summary/ordered steps/expected/actual/config).
 function buildReproAdf(spec) {
+  const layout = spec.layout || {};
+  const heading = (key, fallback) => layout[`${key}Heading`] || fallback;
+  const enabled = (key) => layout[`include${key[0].toUpperCase()}${key.slice(1)}`] !== false;
+  const sections = [];
+  for (const section of layout.order || ['summary', 'steps', 'expected', 'actual', 'testConfig']) {
+    if (section === 'summary' && enabled('summary')) sections.push(adf.heading(3, heading('summary', 'Summary')), adf.paragraph(...(spec.timestamp ? [adf.strong(`${spec.timestamp} — `), spec.summary] : [spec.summary])));
+    if (section === 'steps' && enabled('steps')) sections.push(adf.heading(3, heading('steps', 'Steps')), adf.orderedList(spec.steps.map(String)));
+    if (section === 'expected' && enabled('expected')) sections.push(adf.heading(3, heading('expected', 'Expected Result')), adf.paragraph(spec.expected));
+    if (section === 'actual' && enabled('actual')) sections.push(adf.heading(3, heading('actual', 'Actual Result')), adf.paragraph(spec.actual));
+    if (section === 'testConfig' && enabled('testConfig')) sections.push(adf.heading(3, heading('testConfig', 'Test Configuration')), adf.paragraph(spec.testConfig || 'Windows 11 / Chrome'));
+  }
   return adf.doc(
-    adf.heading(3, 'Summary'),
-    adf.paragraph(...(spec.timestamp ? [adf.strong(`${spec.timestamp} — `), spec.summary] : [spec.summary])),
-    adf.heading(3, 'Steps'),
-    adf.orderedList(spec.steps.map(String)),
-    adf.heading(3, 'Expected Result'),
-    adf.paragraph(spec.expected),
-    adf.heading(3, 'Actual Result'),
-    adf.paragraph(spec.actual),
-    adf.heading(3, 'Test Configuration'),
-    adf.paragraph(spec.testConfig || 'Windows 11 / Chrome'),
+    ...sections,
   );
 }
 
@@ -722,7 +743,7 @@ async function run(argv, { cwd = process.cwd(), fetch } = {}) {
   }
 }
 
-module.exports = { run };
+module.exports = { run, buildReproAdf, buildReproHtml };
 
 if (require.main === module) {
   run(process.argv.slice(2)).then(({ code, out }) => {

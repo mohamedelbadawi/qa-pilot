@@ -96,9 +96,17 @@ function recordedScenario(rows, result) {
   const title = clean(result.name.replace(/^\s*\d+[.)]\s*/, '')).replace(/\*\*|__|`/g, '');
   const candidates = rows.filter((r) => r.spec === result.spec &&
     (!result.scenarioId || r.id === result.scenarioId) &&
-    (!lead || r.n === Number(lead[1])) &&
     clean(r.name.replace(/^\s*\d+[.)]\s*/, '')).replace(/\*\*|__|`/g, '') === title);
-  return candidates.length === 1 ? candidates[0] : null;
+  // Scenario numbers are presentation details: a case can move when a spec is
+  // edited. Prefer the exact title, then use the old number only as a tie-breaker
+  // for duplicate titles. This keeps retries and Jira defects trustworthy after
+  // reorder while refusing ambiguous matches.
+  if (candidates.length === 1) return candidates[0];
+  if (lead) {
+    const numbered = candidates.filter((r) => r.n === Number(lead[1]));
+    if (numbered.length === 1) return numbered[0];
+  }
+  return null;
 }
 
 // summary.testCases → status per scenario id.
