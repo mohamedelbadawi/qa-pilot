@@ -2,6 +2,10 @@
 
 All notable changes to AgenTeX are documented here.
 
+## [0.39.1] — 2026-12-04
+### Added
+- The Test runs page now shows ten runs per page with accessible Previous and Next controls, while totals and trend metrics continue to cover the full run history.
+
 ## [0.39.0] — 2026-12-04
 ### Added
 - The Hub Suites page supports project-defined test collections. Create, rename, delete, select cases, and run collections without fixed smoke or regression names. Existing saved selections remain usable.
