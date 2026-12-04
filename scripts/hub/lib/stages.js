@@ -17,6 +17,7 @@
 // timing, cost and error in the story's state; logs stream to listeners.
 
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { STAGES, readJson, writeJsonAtomic } = require('./store.js');
@@ -28,6 +29,8 @@ const { routeSpec } = require('./model_routing.js');
 const { reviewInput } = require('./visual_review.js');
 const savedSuites = require('./suites.js');
 const testData = require('./test_data.js');
+const integrations = require('./integrations.js');
+const { ownerFromSpec } = require('./story_history.js');
 
 const PLUGIN_ROOT = path.resolve(__dirname, '..', '..', '..');
 const SCRIPTS = {
@@ -36,6 +39,22 @@ const SCRIPTS = {
   createCases: path.join(PLUGIN_ROOT, 'skills', 'test-design', 'scripts', 'create-cases.js'),
 };
 const SUITE_RE = /^[A-Za-z0-9][A-Za-z0-9 _.-]*$/;
+
+function explorationLanguages(root) {
+  for (const file of [path.join(root, '.qa-skills.yaml'), path.join(os.homedir(), '.qa-skills.yaml')]) {
+    let source;
+    try { source = fs.readFileSync(file, 'utf8'); } catch { continue; }
+    const value = (key) => {
+      const match = new RegExp(`^${key}:\\s*(?:"([^"]+)"|'([^']+)'|([^#\\n]+))`, 'm').exec(source);
+      const raw = (match?.[1] || match?.[2] || match?.[3] || '').trim();
+      return /^[\p{L}][\p{L}\p{N} ._-]{0,40}$/u.test(raw) ? raw : '';
+    };
+    const language = value('language');
+    const reportLanguage = value('report_language') || language;
+    if (language || reportLanguage) return { language, reportLanguage };
+  }
+  return { language: '', reportLanguage: '' };
+}
 
 function httpError(status, message) { const e = new Error(message); e.status = status; return e; }
 
@@ -140,6 +159,9 @@ function hashOf(obj) { return crypto.createHash('sha256').update(JSON.stringify(
 function createPipeline({ store, emit = () => {}, claudeBin = 'claude', spawn, env = process.env, fetch, prepare = prepareRun, browser = realBrowser } = {}) {
   const root = store.projectRoot;
   const jobs = new Map(); // key → { stage, child, startedAt }
+  const integrationDrafts = new Map();
+  const integrationDraftLimit = 100;
+  const integrationDraftTtlMs = 10 * 60 * 1000;
   const jiraWrites = new Set();
 
   const log = (key, stage, line) => {
@@ -364,10 +386,68 @@ function createPipeline({ store, emit = () => {}, claudeBin = 'claude', spawn, e
     jobs,
     integrationEntries: () => integrationEntries(root),
 
+    previewIntegration(key, kind, content) {
+      requireDone(key, 'context');
+      for (const [id, draft] of integrationDrafts) if (draft.expiresAt < Date.now()) integrationDrafts.delete(id);
+      if (integrationDrafts.size >= integrationDraftLimit) throw httpError(429, 'too many pending integration previews; attach or wait for them to expire');
+      const preview = integrations.preview(kind, content);
+      const previewId = crypto.randomBytes(12).toString('hex');
+      integrationDrafts.set(previewId, { key, kind, preview, expiresAt: Date.now() + integrationDraftTtlMs });
+      return { ...preview, previewId };
+    },
+
+    saveIntegrations(key, selections) {
+      requireDone(key, 'context');
+      if (!Array.isArray(selections)) throw httpError(400, 'integrations must be a list');
+      if (jobs.has(key)) throw httpError(409, `${key} has a stage running`);
+      const attached = selections.map((selection) => {
+        const draft = integrationDrafts.get(String(selection.previewId));
+        if (!draft || draft.key !== key || draft.expiresAt < Date.now()) throw httpError(400, 'integration preview is missing or expired; upload it again');
+        const kind = draft.kind;
+        const preview = draft.preview;
+        return integrations.save(kind, preview, selection.selected);
+      });
+      const existing = store.readArtifact(key, 'integrations', []);
+      const merged = [...existing];
+      for (const entry of attached) {
+        const index = merged.findIndex((candidate) => candidate.kind === entry.kind && candidate.name === entry.name);
+        if (index < 0) merged.push(entry); else merged[index] = entry;
+      }
+      store.writeArtifact(key, 'integrations', merged);
+      for (const selection of selections) integrationDrafts.delete(String(selection.previewId));
+      changed(key);
+      return merged;
+    },
+
+    removeIntegration(key, kind, name) {
+      requireDone(key, 'context');
+      if (jobs.has(key)) throw httpError(409, `${key} has a stage running`);
+      const current = store.readArtifact(key, 'integrations', []);
+      const filtered = current.filter((entry) => !(entry.kind === kind && entry.name === name));
+      store.writeArtifact(key, 'integrations', filtered);
+      changed(key);
+      return filtered;
+    },
+
     addStory(key) {
       const st = store.createStory(key);
       changed(st.key);
       return st;
+    },
+
+    addManualStory({ key, title, description = '', acceptanceCriteria = [] } = {}) {
+      if (typeof title !== 'string' || !title.trim()) throw httpError(400, 'enter a story title');
+      if (typeof description !== 'string' || !description.trim()) throw httpError(400, 'enter a story description');
+      const normalized = String(key || `MANUAL-${crypto.randomBytes(6).toString('hex')}`).trim().toUpperCase();
+      if (!/^MANUAL-[A-Z0-9_]+$/.test(normalized)) throw httpError(400, 'manual story keys must look like MANUAL-checkout');
+      if (store.hasStory(normalized)) throw httpError(409, `story ${normalized} is already tracked in the hub`);
+      const st = store.createStory(normalized, { title: title.trim().slice(0, 250), manual: true });
+      const criteria = Array.isArray(acceptanceCriteria) ? acceptanceCriteria.map(String).map((item) => item.trim()).filter(Boolean) : [];
+      const context = { ok: true, source: 'manual', story: { id: normalized, title: st.title, description: String(description).trim().slice(0, 12000), acceptanceCriteria: criteria, links: [], attachments: [] }, epic: null, linkedIssues: [], subtasks: [] };
+      store.writeArtifact(normalized, 'context', context);
+      store.setStage(normalized, 'context', { status: 'done', source: 'manual' });
+      changed(normalized);
+      return store.getStory(normalized);
     },
 
     cancel(key) {
@@ -447,10 +527,12 @@ function createPipeline({ store, emit = () => {}, claudeBin = 'claude', spawn, e
       const context = store.readArtifact(key, 'context');
       const gaps = store.readArtifact(key, 'gaps');
       const answers = store.readArtifact(key, 'answers', []);
+      const selectedIntegrations = integrations.contextForPrompt(store.readArtifact(key, 'integrations', []));
       const brief = prompts.designBrief({ context, gaps, answers, story: key,
         conventions: readText(path.join(root, '.agentex', 'test-template.md')),
         integration: integrationEntries(root),
         testData: testData.forStory(root, key),
+        selectedIntegrations,
       });
       begin(key, 'cases');
       store.writeArtifact(key, 'design-brief', brief);
@@ -583,7 +665,7 @@ function createPipeline({ store, emit = () => {}, claudeBin = 'claude', spawn, e
       }
 
       const spec = {
-        storyId: key,
+        storyId: key, layout: store.settings().testCaseLayout,
         ...(assignee ? { assignee } : {}),
         ...(assigneeAccountId ? { assigneeAccountId } : {}),
         ...(unassigned === true ? { unassigned: true } : {}),
@@ -726,14 +808,17 @@ function createPipeline({ store, emit = () => {}, claudeBin = 'claude', spawn, e
       const context = store.readArtifact(key, 'context') || {};
       const gaps = store.readArtifact(key, 'gaps') || {};
       const answers = store.readArtifact(key, 'answers', []);
+      const selectedIntegrations = integrations.contextForPrompt(store.readArtifact(key, 'integrations', []));
       const sel = store.readArtifact(key, 'selection');
       const doc = store.readArtifact(key, 'cases');
       const chosen = doc.cases.filter((x) => sel.ids.includes(x.id));
       store.writeArtifact(key, 'spec-input', {
-        storyId: key, storyTitle: st.title, storyUrl: st.url, epic: st.epic,
+        storyId: key, storyKey: key, storyTitle: st.title, storyUrl: st.url, manual: st.manual === true, epic: st.epic,
         acceptanceCriteria: gaps.acceptanceCriteria || [],
         clarifications: answers.filter((a) => !a.skipped).map((a) => ({ question: a.question, answer: a.answer })),
-        cases: chosen.map((x) => ({ title: x.title, covers: x.covers, steps: x.steps })),
+        layout: settings.testCaseLayout,
+        cases: chosen.map((x) => ({ title: x.title, priority: x.priority, covers: x.covers, steps: x.steps })),
+        selectedIntegrations,
       });
       const t = (target || settings.targetUrl || '').trim();
       const e = (environment || settings.environment || '').trim();
@@ -760,6 +845,50 @@ function createPipeline({ store, emit = () => {}, claudeBin = 'claude', spawn, e
       log(key, 'spec', `✔ wrote ${r.out.spec} (${r.out.scenarios} scenarios, ${r.out.linkedToJira} linked to Jira)`);
       changed(key);
       return r.out;
+    },
+
+    // Turn draft cases into a normal spec before saving a named collection.
+    // This keeps collections runnable even when the story has never reached the
+    // Jira creation stage (document-only is an intentional path).
+    async createCollection(key, name, selected, options = {}) {
+      requireDone(key, 'cases');
+      savedSuites.validateName(root, String(name || '').trim());
+      const doc = store.readArtifact(key, 'cases') || { cases: [] };
+      if (!Array.isArray(selected) || !selected.length) throw httpError(400, 'pick at least one test case');
+      const ids = selected.map(Number);
+      if (ids.some(id => !doc.cases.some(c => c.id === id))) throw httpError(409, 'the selected cases have changed');
+      const chosen = doc.cases.filter((c) => ids.includes(c.id));
+      if (!chosen.length) throw httpError(400, 'pick at least one test case');
+      const canonical = savedSuites.catalog(root).filter((row) => row.spec === `test/${key}/${key}.md`);
+      const { conditionOf } = require(SCRIPTS.casesToSpec);
+      const condition = title => conditionOf(title).trim().toLowerCase();
+      const canonicalRows = chosen.map((item) => canonical.filter((row) => condition(row.name) === condition(item.title)));
+      if (canonicalRows.length === chosen.length && canonicalRows.every((matches) => matches.length === 1)) {
+        return savedSuites.save(root, name, canonicalRows.map((matches) => matches[0].id));
+      }
+      const collectionKey = `COLLECTION-${crypto.randomUUID()}`;
+      const st = store.getStory(key);
+      const gaps = store.readArtifact(key, 'gaps') || {};
+      const answers = store.readArtifact(key, 'answers', []);
+      const input = path.join(store.hubDir, 'collections', `${collectionKey}.json`);
+      writeJsonAtomic(input, { storyId: key, storyKey: key, manual: !!st.manual, layout: store.settings().testCaseLayout, storyTitle: st.title, storyUrl: st.url, epic: st.epic,
+        acceptanceCriteria: gaps.acceptanceCriteria || [],
+        clarifications: answers.filter((a) => !a.skipped).map((a) => ({ question: a.question, answer: a.answer })),
+        cases: chosen.map((c) => ({ title: c.title, covers: c.covers, priority: c.priority, steps: c.steps })) });
+      const out = path.join('test', collectionKey, `${collectionKey}.md`);
+      const args = ['--cases', path.relative(root, input), '--out', out];
+      const settings = store.settings();
+      const target = options.target || settings.targetUrl;
+      const environment = options.environment || settings.environment;
+      if (target) args.push('--target', target);
+      if (environment) args.push('--env', environment);
+      const createdFile = store.artifactPath(key, 'created');
+      if (fs.existsSync(createdFile)) args.push('--created', createdFile);
+      const generated = require(SCRIPTS.casesToSpec).run(args, { cwd: root });
+      if (!generated.out.ok) throw httpError(409, generated.out.error.message);
+      const selectedRows = savedSuites.catalog(root).filter((row) => row.spec === generated.out.spec);
+      if (!selectedRows.length) throw httpError(409, 'the generated spec contains no runnable scenarios');
+      return savedSuites.save(root, name, selectedRows.map((row) => row.id));
     },
 
     // ── 8. execute (Claude + test-execution) ───────────────────────────────
@@ -813,7 +942,9 @@ function createPipeline({ store, emit = () => {}, claudeBin = 'claude', spawn, e
         const { header, blocks, stateful } = live.scenarioBlocks(content || '');
         return { spec, header, stateful, steps: blocks.length ? blocks.filter((b) => !cases || cases.includes(b.n)).map((b) => b.text) : content };
       });
-      const hub = { suite, mode: runMode, scope: comparisonScope(scope, runMode, settings),
+      const owners = Object.fromEntries(scope.specs.map(({ spec, content }) => [spec, key || ownerFromSpec(content)]).filter(([, owner]) => owner));
+      const tickets = Object.fromEntries(rows.filter(row => row.jira).map(row => [row.id, row.jira]));
+      const hub = { suite, mode: runMode, storyKey: key, owners, tickets, scope: comparisonScope(scope, runMode, settings),
         workload: hashOf({ workload, environment: scope.environment, target: settings.targetUrl || scope.portalUrl }), sourceRunId };
       store.writeArtifact(jobKey, 'live', { startedAt: new Date(startedAt).toISOString(), suite, specs: specFiles, rows,
         runDir: prep ? prep.runDir : null, sourceRunId, retryCases });
@@ -852,8 +983,11 @@ function createPipeline({ store, emit = () => {}, claudeBin = 'claude', spawn, e
     },
 
     // One short browser session for a focused follow-up or platform exploration.
-    runCharter({ kind, charter, sourceRunId = null } = {}) {
+    runCharter({ kind, charter, scope, sourceRunId = null } = {}) {
       if (!['ad-hoc', 'exploratory'].includes(kind)) throw httpError(400, 'unknown testing mode');
+      const charterText = String(charter || '').trim().slice(0, 1000);
+      const charterScope = kind === 'exploratory' ? (scope || (charterText ? 'focused' : 'discovery')) : 'focused';
+      if (!['focused', 'discovery'].includes(charterScope) || (kind !== 'exploratory' && charterScope === 'discovery')) throw httpError(400, 'unknown exploration scope');
       if (kind === 'ad-hoc' && !/^execu_[A-Za-z0-9_-]+$/.test(String(sourceRunId || ''))) throw httpError(400, 'choose a completed run');
       const previous = sourceRunId ? readSummary(root, `executions/${sourceRunId}`) : null;
       if (kind === 'ad-hoc' && !previous) throw httpError(404, 'the source run has no summary');
@@ -863,9 +997,9 @@ function createPipeline({ store, emit = () => {}, claudeBin = 'claude', spawn, e
       if (!target) throw httpError(409, 'set an app URL in Setup before exploring');
       const focus = previous ? (previous.testCases || []).filter((c) => ['failed', 'blocked', 'warning', 'flaky'].includes(c.status)).map((c) => ({ name: c.name, status: c.status, note: (c.steps || []).map((s) => s.note).filter(Boolean).slice(0, 2) })).slice(0, 8) : [];
       const id = `CHARTER-${Date.now()}`;
-      const title = kind === 'ad-hoc' ? 'Ad hoc follow-up' : 'Platform exploration';
+      const title = kind === 'ad-hoc' ? 'Ad hoc follow-up' : charterScope === 'discovery' ? 'Platform discovery' : 'Platform exploration';
       store.createStory(id, { title, suiteOnly: kind, charterOnly: true });
-      store.writeArtifact(id, 'charter', { kind, charter: String(charter || '').trim().slice(0, 1000), sourceRunId, focus });
+      store.writeArtifact(id, 'charter', { kind, scope: charterScope, charter: charterText, sourceRunId, focus });
       begin(id, 'run');
       const startedAt = Date.now();
       const job = { stage: 'run', child: null, cancelled: false };
@@ -877,9 +1011,10 @@ function createPipeline({ store, emit = () => {}, claudeBin = 'claude', spawn, e
           await browser.reset(root, prep.session, target);
           const pick = store.modelFor('run');
           const { child, done } = runClaude({
-            prompt: prompts.charterPrompt({ kind, charter: String(charter || '').trim() || (kind === 'ad-hoc' ? 'Investigate nearby paths and unresolved findings.' : 'Map the main user journeys and risks.'), focus, target, pluginRoot: PLUGIN_ROOT, ...prep }),
-            jsonSchema: prompts.CHARTER_SCHEMA, tools: prompts.CARD_TOOLS, allowedTools: prompts.CARD_ALLOWED_TOOLS,
-            disallowedTools: [...prompts.RUN_DISALLOWED_TOOLS, ...prompts.cardDisallowed('run')], permissionMode: 'acceptEdits',
+            prompt: prompts.charterPrompt({ kind, scope: charterScope, charter: charterText || (kind === 'ad-hoc' ? 'Investigate nearby paths and unresolved findings.' : 'Map visible areas, sample the main user journeys, and check for reproducible defects.'), focus, target, pluginRoot: PLUGIN_ROOT, ...(kind === 'exploratory' ? explorationLanguages(root) : {}), ...prep }),
+            jsonSchema: kind === 'exploratory' ? (charterScope === 'discovery' ? prompts.DISCOVERY_SCHEMA : prompts.EXPLORATORY_SCHEMA) : prompts.CHARTER_SCHEMA,
+            tools: prompts.CARD_TOOLS, allowedTools: prompts.CARD_ALLOWED_TOOLS,
+            disallowedTools: [...prompts.RUN_DISALLOWED_TOOLS, ...prompts.cardDisallowed(kind)], permissionMode: 'acceptEdits',
             lean: true, model: pick.model, effort: pick.effort, maxBudgetUsd: settings.maxBudgetUsd,
           }, { cwd: root, claudeBin, spawn, env, onLine: (line) => log(id, 'run', line) });
           job.child = child;
@@ -887,18 +1022,55 @@ function createPipeline({ store, emit = () => {}, claudeBin = 'claude', spawn, e
           if (!result.ok) throw new Error(result.error || 'exploration stopped');
           const out = structuredFrom(result, 'findings');
           if (!out || !Array.isArray(out.findings)) throw new Error('exploration returned no structured findings');
-          const findings = out.findings.filter((f) => f && f.title).map((f) => ({
+          if (charterScope === 'discovery' && (!out.platformBrief || !Array.isArray(out.platformBrief.mainAreas) || !Array.isArray(out.platformBrief.journeys))) throw new Error('discovery returned no structured platform brief');
+          const observedFindings = out.findings.filter((f) => f && f.title).map((f) => ({
             ...f, evidence: (Array.isArray(f.evidence) ? f.evidence : []).filter((p) => typeof p === 'string' && p.startsWith(`${prep.runDir}/`) && !p.includes('..') && fs.existsSync(path.join(root, p))),
           }));
+          const verified = (f) => f.reproduced === true && typeof f.oracle === 'string' && f.oracle.trim() && f.evidence.length;
+          const findings = kind === 'exploratory' ? observedFindings.filter(verified) : observedFindings;
+          const unconfirmed = kind === 'exploratory' ? observedFindings.filter((f) => !verified(f)) : [];
           const note = String(out.brief || '').slice(0, 2000);
+          const notes = Array.isArray(out.notes) ? out.notes.filter((x) => x && ['I', 'R'].includes(x.kind) && typeof x.text === 'string') : [];
+          notes.push(...unconfirmed.map((f) => ({ kind: 'R', text: `Unconfirmed: ${f.title}. Reproduce it, identify the expected-behavior source, and capture evidence before filing a defect.` })));
+          const questions = Array.isArray(out.questions) ? out.questions.filter((x) => typeof x === 'string') : [];
+          const gaps = Array.isArray(out.coverageGaps) ? out.coverageGaps.filter((x) => typeof x === 'string') : [];
+          const createdData = Array.isArray(out.createdData) ? out.createdData.filter((x) => typeof x === 'string') : [];
+          const endedAt = Date.now();
           const summary = writeRunArtifacts(root, { prep, specFiles: [], title: `${title} — ${new Date(startedAt).toISOString().slice(0, 10)}`, settings,
-            cases: [{ spec: '', n: 1, name: title, status: findings.length ? 'failed' : 'passed', note, durationMs: Date.now() - startedAt, steps: [], screenshots: [], defects: findings }],
-            siteWide: [], total: 1, t0: startedAt, stopped: null, hub: { usage: result.usage || null } });
-          const md = [`# ${title}`, '', `Target: ${target}`, `Charter: ${String(charter || '').trim() || 'General platform review'}`, '', '## Brief', note,
-            '', '## Areas observed', ...(out.areas || []).map((x) => `- ${x}`), '', '## Findings', ...(findings.length ? findings.map((x) => `- ${x.title} (${x.severity})`) : ['- None confirmed']),
+            cases: [{ spec: '', n: 1, name: title, status: findings.length ? 'failed' : 'passed', note, durationMs: endedAt - startedAt, steps: [], screenshots: [], defects: findings }],
+            siteWide: [], total: 1, t0: startedAt, stopped: null, hub: { usage: result.usage || null, charterKind: kind, charterScope } });
+          const md = [`# ${title}`, '', `Target: ${target}`, `Charter: ${charterText || 'General platform review'}`,
+            `Started: ${new Date(startedAt).toISOString()}`, `Ended: ${new Date(endedAt).toISOString()}`,
+            `Duration: ${Math.round((endedAt - startedAt) / 1000)} s`, `Experiments: ${Number.isInteger(out.experiments) ? out.experiments : 'Not recorded'}`,
+            '', '## Brief', note, '', '## Areas observed', ...(out.areas || []).map((x) => `- ${x}`),
+            '', '## Information and risks', ...(notes.length ? notes.map((x) => `- (${x.kind}) ${x.text}`) : ['- None recorded']),
+            '', '## Confirmed findings', ...(findings.length ? findings.flatMap((x, i) => [
+              `### ${i + 1}. ${x.title} (${x.severity})`, `Expected: ${x.expected}`, `Oracle: ${x.oracle || 'Not recorded'}`,
+              `Actual: ${x.actual}`, `Reproduced: ${x.reproduced === true ? 'yes' : 'not recorded'}`,
+              'Steps:', ...(x.steps || []).map((step, n) => `${n + 1}. ${step}`),
+              'Evidence:', ...(x.evidence?.length ? x.evidence.map((p) => `- ${p}`) : ['- None recorded']), '',
+            ]) : ['- None confirmed']),
+            '', '## Questions', ...(questions.length ? questions.map((x) => `- ${x}`) : ['- None recorded']),
+            '', '## Coverage gaps', ...(gaps.length ? gaps.map((x) => `- ${x}`) : ['- None recorded']),
+            '', '## Test data created', ...(createdData.length ? createdData.map((x) => `- ${x}`) : ['- None recorded']),
             '', '## Suggested next tests', ...(out.nextTests || []).map((x) => `- ${x}`), '', '## Limits', ...(out.limitations || []).map((x) => `- ${x}`), ''].join('\n');
           fs.writeFileSync(path.join(root, prep.runDir, 'exploration.md'), md);
-          store.writeArtifact(id, 'exploration', { ...out, findings });
+          if (charterScope === 'discovery') {
+            const brief = out.platformBrief;
+            const bullet = (items, empty = 'None observed') => items.length ? items.map((x) => `- ${x}`) : [`- ${empty}`];
+            const platformMd = ['# Starter platform brief', '', `Target: ${target}`, `Observed: ${new Date(startedAt).toISOString()}`,
+              'Scope: First pass, limited to 12 meaningful browser actions. This maps observed behavior; unvisited features are not verified.',
+              '', '## What the platform appears to do', brief.overview || 'Purpose not established from the visited pages.',
+              '', '## Roles observed', ...bullet(brief.roles || [], 'No roles established'),
+              '', '## Main areas observed', ...(brief.mainAreas.length ? brief.mainAreas.map((area) => `- **${area.name}** (${area.url}): ${area.observedPurpose}`) : ['- No areas reached']),
+              '', '## Journeys sampled', ...(brief.journeys.length ? brief.journeys.flatMap((journey) => [`### ${journey.name}`, ...journey.stepsObserved.map((step, i) => `${i + 1}. ${step}`), `Observed result: ${journey.observedResult}`, '']) : ['- No journeys completed']),
+              '## Confirmed defects', ...bullet(findings.map((f) => `${f.title} (${f.severity}); reproduction and evidence in exploration.md`), 'None confirmed'),
+              '', '## Open questions and unknowns', ...bullet([...new Set([...(brief.unknowns || []), ...questions])], 'None recorded'),
+              '', '## Not covered', ...bullet([...new Set([...gaps, ...(out.limitations || [])])], 'No additional gaps recorded'),
+              '', '## Suggested next tests', ...bullet(out.nextTests || [], 'None suggested'), ''].join('\n');
+            fs.writeFileSync(path.join(root, prep.runDir, 'platform-brief.md'), platformMd);
+          }
+          store.writeArtifact(id, 'exploration', { ...out, notes, findings });
           await makeHtmlReport(root, prep.runDir);
           end(id, 'run', { status: 'done', runDir: prep.runDir, summary: summary.summary, usage: result.usage || null, toolCalls: result.toolCalls || 0, durationMs: Date.now() - startedAt });
         } catch (e) { log(id, 'run', `✖ ${e.message}`); end(id, 'run', { status: 'failed', error: e.message, runDir: prep.runDir, usage: result?.usage || null }); }
@@ -963,15 +1135,15 @@ function writeRunArtifacts(root, { prep, specFiles, title, settings, cases, site
   const count = (st) => cases.filter((c) => c.status === st).length;
   const defects = [];
   let id = 0;
-  for (const d of siteWide) defects.push({ id: ++id, title: d.title, severity: d.severity, scenario: 'site-wide', steps: d.steps || [], expected: d.expected || '', actual: d.actual || '', evidence: (d.evidence || []).map(rel) });
-  for (const c of cases) for (const d of c.defects || []) defects.push({ id: ++id, title: d.title, severity: d.severity, scenario: `${c.n}. ${c.name}`, spec: c.spec, steps: d.steps || [], expected: d.expected || '', actual: d.actual || '', evidence: (d.evidence || []).map(rel) });
+  for (const d of siteWide) defects.push({ id: ++id, title: d.title, severity: d.severity, scenario: 'site-wide', ...(hub?.storyKey ? { storyKey: hub.storyKey } : {}), steps: d.steps || [], expected: d.expected || '', actual: d.actual || '', evidence: (d.evidence || []).map(rel) });
+  for (const c of cases) for (const d of c.defects || []) defects.push({ id: ++id, title: d.title, severity: d.severity, scenario: `${c.n}. ${c.name}`, spec: c.spec, ...(hub?.storyKey ? { storyKey: hub.storyKey } : {}), steps: d.steps || [], expected: d.expected || '', actual: d.actual || '', evidence: (d.evidence || []).map(rel) });
   const summary = {
     schemaVersion: 2,
     title: title || `${specFiles.map((f) => path.basename(f, '.md')).join(', ')} — ${new Date(t0).toISOString().slice(0, 10)}`,
     date: new Date(t0).toISOString().slice(0, 10),
     run: { startedAt: new Date(t0).toISOString(), endedAt: new Date().toISOString(), durationMs: Date.now() - t0, mode: 'sequential', environment: prep.environment || '', targetUrl: settings.targetUrl || prep.portalUrl || '', loginMode: prep.loginMode, sessions: [{ session: prep.session, spec: specFiles.join(', '), label: 'run' }], ...(hub ? { hub } : {}) },
     summary: { total, passed: count('passed'), failed: count('failed'), blocked: count('blocked'), naDescoped: 0, notRun: total - cases.filter((c) => c.status !== 'notrun').length, warnings: count('warning'), flaky: count('flaky') },
-    testCases: cases.map((c) => ({ name: `${c.n}. ${c.name}`, spec: c.spec, ...(c.spec ? { scenarioId: `${c.spec}#${c.n}` } : {}), note: c.note, ...(c.visualReview ? { visualReview: c.visualReview } : {}), status: c.status === 'notrun' ? 'notrun' : c.status, durationMs: c.durationMs, session: prep.session,
+    testCases: cases.map((c) => ({ name: `${c.n}. ${c.name}`, spec: c.spec, ...(hub?.storyKey ? { storyKey: hub.storyKey } : {}), ...(c.spec ? { scenarioId: `${c.spec}#${c.n}` } : {}), note: c.note, ...(c.visualReview ? { visualReview: c.visualReview } : {}), status: c.status === 'notrun' ? 'notrun' : c.status, durationMs: c.durationMs, session: prep.session,
       screenshots: c.screenshots.map((p) => ({ path: rel(p), caption: path.basename(p) })),
       steps: c.steps.length ? c.steps.map((x) => ({ desc: String(x.desc || ''), status: String(x.status || c.status), note: String(x.note || '') })) : [{ desc: c.name, status: c.status, note: c.note }] })),
     defects,
@@ -1102,8 +1274,10 @@ function listRuns(root) {
       environment: s && s.run ? s.run.environment : null,
       hub: s?.run?.hub || null,
       summary: s ? s.summary : null,
-      defects: s && Array.isArray(s.defects) ? s.defects.map((d) => ({ id: d.id, title: d.title, severity: d.severity, scenario: d.scenario })) : [],
-      cases: s && Array.isArray(s.testCases) ? s.testCases.map((t) => ({ name: t.name, spec: t.spec || null, status: t.status })) : [],
+      defects: (s?.defects || []).map(d => ({ id: d.id, title: d.title, severity: d.severity, scenario: d.scenario, spec: d.spec || null, storyKey: d.storyKey || s.run?.hub?.owners?.[d.spec] })),
+      cases: (s?.testCases || []).map(t => ({ name: t.name, spec: t.spec || null, status: t.status,
+        jira: s.run?.hub?.tickets?.[t.scenarioId] || t.jira || null,
+        storyKey: t.storyKey || s.run?.hub?.owners?.[t.spec] || null })),
       report: has('extent-report.html') ? `${dir}/extent-report.html` : null,
       markdown: has('report.md') ? `${dir}/report.md` : null,
     };

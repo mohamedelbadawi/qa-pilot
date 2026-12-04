@@ -20,6 +20,13 @@ function assertName(root, name, existing = {}) {
   }
 }
 
+function validateName(root, name) {
+  const existing = read(root);
+  assertName(root, name, existing);
+  if (Object.hasOwn(existing, name)) throw fail('a collection with that name already exists');
+  return name;
+}
+
 function write(root, value) {
   fs.mkdirSync(path.dirname(fileFor(root)), { recursive: true });
   const tmp = `${fileFor(root)}.${process.pid}.tmp`;
@@ -123,4 +130,4 @@ function retryPlan(root, summary) {
   };
 }
 
-module.exports = { catalog, read, save, rename, remove, selection, retryPlan };
+module.exports = { catalog, read, save, rename, remove, selection, retryPlan, validateName };

@@ -171,13 +171,23 @@ function checkSteps(c, blocked) {
 // Jira artifact bodies: the structured steps render as an ADF ordered list
 // (action → expected) in the artifact's description — composed here from the
 // structured spec data via the adf.js builders (§5.5); never hand-written ADF.
-function buildStepsAdf(steps) {
-  return adf.doc(adf.orderedList(steps.map((s) =>
-    s.type === 'validate' ? `${s.text} — Expected: ${s.expected}` : s.text)));
+function buildStepsAdf(steps, layout = null) {
+  const lines = steps.map((s) => s.type === 'validate' ? `${s.text} — Expected: ${s.expected}` : s.text);
+  if (!layout || !Array.isArray(layout.order)) return adf.doc(adf.orderedList(lines));
+  const sections = [];
+  const headings = { steps: layout.stepsHeading || 'Steps', expected: layout.expectedHeading || 'Expected Result' };
+  for (const section of layout.order) {
+    if (section === 'steps' && layout.includeSteps !== false) sections.push(adf.heading(3, headings.steps), adf.orderedList(lines));
+    if (section === 'expected' && layout.includeExpected !== false) {
+      const checks = steps.flatMap((step, index) => step.type === 'validate' ? [`Step ${index + 1}: ${step.expected}`] : []);
+      if (checks.length) sections.push(adf.heading(3, headings.expected), adf.orderedList(checks));
+    }
+  }
+  return adf.doc(...(sections.length ? sections : [adf.orderedList(lines)]));
 }
 
-function checkStepsAdf(c, blocked) {
-  return stepsShapeOk(c, blocked) ? buildStepsAdf(c.steps) : null;
+function checkStepsAdf(c, blocked, layout) {
+  return stepsShapeOk(c, blocked) ? buildStepsAdf(c.steps, layout) : null;
 }
 
 /* ════ Jira artifact path (design §5.8 / Q11) — the ADO path below is untouched ═
@@ -349,7 +359,7 @@ async function runJiraSpec(adapter, spec, args, cwd) {
     } catch (e) {
       blocked.push({ reason: 'dup-check-failed', title: c.title, message: `duplicate check failed — refusing to create blind (fails closed): ${e.message}` });
     }
-    entry.descriptionAdf = checkStepsAdf(c, blocked);
+    entry.descriptionAdf = checkStepsAdf(c, blocked, spec.layout);
     if (entry.descriptionAdf) entry.steps = c.steps.length;
     perCase.push(entry);
   }
@@ -750,7 +760,7 @@ async function run(argv, { cwd = process.cwd(), fetch } = {}) {
   }
 }
 
-module.exports = { run, buildStepsXml, TESTED_BY_LINK };
+module.exports = { run, buildStepsXml, buildStepsAdf, TESTED_BY_LINK };
 
 if (require.main === module) {
   run(process.argv.slice(2)).then(({ code, out }) => {
